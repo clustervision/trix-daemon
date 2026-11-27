@@ -1016,11 +1016,42 @@ def test_a_name_outside_the_shape_is_refused_by_every_route_that_writes_one(
                      and verb in ("POST", "PUT", "PATCH", "DELETE")})
     assert writes, "no identity route writes a user named in its path"
     for verb, path in writes:
-        for name in ("a b", 'a"b', "a:b", "x" * 256):
+        for name in ("a b", 'a"b', "a:b", "x" * 256, "alice\n"):
             asked = path.replace("{name}", quote(name, safe=""))
             answer = client.request(verb, asked, json={"role": "reader"}, headers=headers)
             assert answer.status_code == 400, (verb, name, answer.status_code, answer.text)
             assert "is not a login name" in answer.text, (verb, name, answer.text)
+    kept = client.put(f"{API_PREFIX}/identity/users/alice", json={"role": "reader"},
+                      headers=headers)
+    assert kept.status_code == 200 and kept.json()["name"] == "alice", kept.text
+
+
+def test_every_check_of_a_login_name_reads_the_whole_name():
+    """
+    `$` also matches before a final newline, so only fullmatch refuses a name that ends in
+    one. Every module under trixd/ is read, so a check added later is covered unnamed.
+    """
+    import ast
+
+    root = os.path.dirname(trixd.__file__)
+    checks = {}
+    for folder, _, names in os.walk(root):
+        for name in sorted(names):
+            if not name.endswith(".py"):
+                continue
+            source = os.path.join(folder, name)
+            with open(source, encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                    continue
+                held = node.func.value
+                if getattr(held, "id", getattr(held, "attr", None)) == "LOGIN_NAME":
+                    where = f"{os.path.relpath(source, root)}:{node.lineno}"
+                    checks[where] = node.func.attr
+    assert len(checks) >= 3, f"the walk no longer finds the checks: {checks}"
+    loose = {where: how for where, how in checks.items() if how != "fullmatch"}
+    assert loose == {}, f"a login name is checked without fullmatch: {loose}"
 
 
 def test_whoami_reports_the_role(rig, client, headers):
@@ -2127,7 +2158,7 @@ def test_a_token_for_an_alias_of_the_ini_account_is_not_rootus(rig, client, monk
     assert [line for line in warned if "pam" in line and "tester@domain" in line], warned
 
 
-@pytest.mark.parametrize("name", ["o'brien", "j\u00fcrgen", "two words"])
+@pytest.mark.parametrize("name", ["o'brien", "j\u00fcrgen", "two words", "alice\n"])
 def test_a_name_the_api_cannot_write_gets_no_principal(rig, client, monkeypatch, name):
     """
     A source's name the identity routes would refuse is refused like a wrong password, at
@@ -2153,6 +2184,22 @@ def test_a_name_the_api_cannot_write_gets_no_principal(rig, client, monkeypatch,
 
     held = {"x-access-tokens": tokens.mint(name, source="pam")}
     assert client.get(f"{API_PREFIX}/auth/whoami", headers=held).status_code == 401
+
+
+def test_a_source_answering_a_name_with_a_newline_is_refused(rig, client, monkeypatch):
+    """
+    A clean name a source spells back with a final newline gets no principal, and the
+    name a source answers as asked still signs in.
+    """
+    warned = _aliasing_pam(monkeypatch, {"alice": "alice\n", "bob": "bob"})
+    answer = client.post(f"{API_PREFIX}/auth/token",
+                         json={"username": "alice", "password": "their own"})
+    assert answer.status_code == 401 and "token" not in answer.json(), answer.text
+    assert [line for line in warned if "pam" in line and repr("alice\n") in line], warned
+
+    plain = client.post(f"{API_PREFIX}/auth/token",
+                        json={"username": "bob", "password": "their own"})
+    assert plain.status_code == 201, plain.text
 
 
 def test_a_deleted_user_comes_back_fresh(rig, client, headers):

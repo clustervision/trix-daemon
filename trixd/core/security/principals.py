@@ -237,7 +237,7 @@ def _unwritable(identity: dict, source: str) -> bool:
     principal a role, disable it or delete it, so it is refused.
     """
     name = identity.get("name") or ""
-    if LOGIN_NAME.match(name):
+    if LOGIN_NAME.fullmatch(name):
         return False
     LOGGER.warning("source %s answered with %r, which is not a login name; refused",
                    source, name)
