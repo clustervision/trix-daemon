@@ -119,7 +119,7 @@ def new(name: str, directory: str, shipped: str = "") -> list:
     """
     Write a plugin that loads as it stands, for an author to edit into shape.
     """
-    if not NAME_RULE.match(str(name or "")):
+    if not NAME_RULE.fullmatch(str(name or "")):
         raise BadRequest(f"{name} is not a plugin name: lower case, digits and dashes")
     if name in RESERVED_PLUGINS:
         raise BadRequest(f"{name} is reserved for the daemon's own routes")

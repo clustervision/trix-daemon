@@ -124,7 +124,7 @@ def _jobdir(name: str) -> str:
     any path is made from it, so no path is built from an unchecked name.
     """
     state_root = held_settings()["state_root"]
-    if not rules.NAME_RULE.match(name or "") or not jobs.exists(state_root, name):
+    if not rules.NAME_RULE.fullmatch(name or "") or not jobs.exists(state_root, name):
         raise NotFound(f"no build named {name}")
     return jobs.path(state_root, name)
 

@@ -108,7 +108,7 @@ def checked(name: str, fields, where: str, strict: bool = False) -> dict:
             if strict:
                 return None
             continue
-        if key in ("interval", "timeout") and not DURATION.match(str(value)):
+        if key in ("interval", "timeout") and not DURATION.fullmatch(str(value)):
             _ignored(f"{name} in {where}: {key} {value!r} is not a duration such as 30s or 5m",
                      strict)
             if strict:
@@ -124,7 +124,7 @@ def checked(name: str, fields, where: str, strict: bool = False) -> dict:
         return None if strict else kept
     carried = {}
     for key, value in labels.items():
-        if not LABEL_NAME.match(str(key)):
+        if not LABEL_NAME.fullmatch(str(key)):
             _ignored(f"{name} in {where} carries the label {key!r}, "
                      f"which Prometheus will not accept", strict)
             if strict:

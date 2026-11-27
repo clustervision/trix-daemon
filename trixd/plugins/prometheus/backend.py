@@ -384,7 +384,7 @@ def _refuse_untargetable(document) -> None:
         if not isinstance(labels, dict):
             raise BadRequest("the labels of a group are a name and a value each")
         for key, value in labels.items():
-            if not isinstance(key, str) or not exporters.LABEL_NAME.match(key):
+            if not isinstance(key, str) or not exporters.LABEL_NAME.fullmatch(key):
                 raise BadRequest(f"Prometheus will not accept the label {key!r}")
             if not isinstance(value, str):
                 raise BadRequest(f"the label {key} is {type(value).__name__}; a label "
@@ -618,7 +618,7 @@ class Backend:
         # runs: files Prometheus has not been told about, under an answer saying the batch
         # was refused.
         for _, node in entries:
-            if not NODE_NAME.match(node):
+            if not NODE_NAME.fullmatch(node):
                 raise BadRequest(f"{node or 'an entry'} does not name a node")
         results = []
         for entry, node in entries:
@@ -715,7 +715,7 @@ class Backend:
                                  f"controller cannot read")
         theirs = {entry["node"]: entry.get("digest") for entry in entries
                   if isinstance(entry, dict) and isinstance(entry.get("node"), str)
-                  and NODE_NAME.match(entry["node"])}
+                  and NODE_NAME.fullmatch(entry["node"])}
         ours = self._hw_digests()
         lacking = set(theirs) - set(ours)
         takable = self._takable(lacking, ours)

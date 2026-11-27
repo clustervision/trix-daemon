@@ -390,7 +390,7 @@ def load(app: FastAPI, name: str, path: str = "") -> LoadedPlugin:
         if manifest.plugin != name:
             raise PluginRefused(
                 f"manifest calls itself {manifest.plugin} but sits at {name}")
-        if not re.match(PLUGIN_NAME_PATTERN, name):
+        if not re.fullmatch(PLUGIN_NAME_PATTERN, name):
             # Said, not refused: it loads as it always has, and only the published schema
             # and the tools that read it disagree.
             LOGGER.warning("plugin %s is not named as the manifest schema asks, %s: it "
