@@ -174,7 +174,7 @@ class Backend:
         End a silence now. Alertmanager keeps the record and marks it expired.
         """
         identifier = str(body.get("silence_id") or "").strip()
-        if not SILENCE_ID.match(identifier):
+        if not SILENCE_ID.fullmatch(identifier):
             raise BadRequest("silence_id is the identifier a silence was created with, "
                              "letters, digits and dashes only")
         self._call("DELETE", f"/silence/{identifier}",

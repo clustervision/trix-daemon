@@ -46,7 +46,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.unit.test_plugins import Ran
-from tests.unit.test_slurm_changes import _hold
+from tests.unit.test_slurm_changes import _hold, _less_atime
 from tests.unit.test_slurm_ops import helper
 from trixd.common.errors import (BackendFailure, BadRequest, Conflict, Forbidden,
                                  ServiceUnavailable, TrixdError)
@@ -1182,12 +1182,12 @@ def test_a_save_writes_its_backup_whatever_the_backups_mode(slurm, monkeypatch, 
     backup = helper.backup(slurm.files["nodes"])
     backup.write_text("# an older set\n", encoding="utf-8")
     os.chmod(backup, mode)
-    before = (os.stat(backup), backup.read_bytes())
+    before = (_less_atime(os.stat(backup)), backup.read_bytes())
     assert _backup_gaps(slurm) == []
     previewed = slurm.plugin.preview(body={**_body(slurm, force=False), "mode": "save",
                                            "texts": _texts(slurm)}, caller=ROOTUS, request=None)
     assert previewed == {"states": [], "refused": ""}
-    assert (os.stat(backup), backup.read_bytes()) == before
+    assert (_less_atime(os.stat(backup)), backup.read_bytes()) == before
     held = _texts(slurm)
     _save(slurm)
     assert _backups(slurm) == held and _texts(slurm) == held

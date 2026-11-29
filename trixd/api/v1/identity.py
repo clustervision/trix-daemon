@@ -72,7 +72,7 @@ def _named(name: str) -> str:
     """
     A name the API may write: well formed, and never the account the ini names.
     """
-    if not principals.LOGIN_NAME.match(name or ""):
+    if not principals.LOGIN_NAME.fullmatch(name or ""):
         raise BadRequest(f"{name} is not a login name")
     if access.is_rootus(name):
         raise BadRequest(f"{name} is the account the ini names: it is rootus, set there")

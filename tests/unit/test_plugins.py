@@ -7009,14 +7009,15 @@ def test_a_plugin_plugged_into_a_running_daemon_compares_within_seconds(
 
     def passing(halted):
         """
-        One pass, and what health says after one the loader held no backend for.
+        One pass, and what health says and the peer was asked after one the loader held no
+        backend for: read here, because the pass after it compares.
         """
         unheld = getattr(registry().get("prometheus"), "backend", None) is None
         try:
             return real_pass(halted)
         finally:
             if unheld:
-                early.append(trigger.state())
+                early.append((trigger.state(), list(pair.calls)))
             passed.set()
 
     def registering(*args, **kwargs):
@@ -7031,8 +7032,9 @@ def test_a_plugin_plugged_into_a_running_daemon_compares_within_seconds(
     try:
         loader.load(rig, "prometheus")
         assert early, "no pass ran before the loader held the backend, so nothing is proven"
-        assert pair.calls == [] and early[0]["last_pass"] == before, \
-            f"health says a comparison ran before the peer was asked anything: {early[0]}"
+        said, asked = early[0]
+        assert asked == [] and said["last_pass"] == before, \
+            f"health says a comparison ran before the peer was asked anything: {said}, {asked}"
         _wait_until(lambda: pair.calls, "plugged in, and the peer was not asked within seconds",
                     seconds=10)
         assert pair.calls[0][0] == "prometheus/hw-rules-held", pair.calls

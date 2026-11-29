@@ -66,10 +66,10 @@ def notice(method: str, path: str, body: bytes, status: int) -> dict:
         return None
     path = str(path or "").strip("/")
     method = str(method or "").upper()
-    deleted = NODE_DELETE.match(path)
+    deleted = NODE_DELETE.fullmatch(path)
     if method == "GET" and deleted:
         return {"event": "luna.node.delete", "payload": {"name": deleted.group("name")}}
-    updated = NODE_UPDATE.match(path)
+    updated = NODE_UPDATE.fullmatch(path)
     if method != "POST" or not updated:
         return None
     name = updated.group("name")

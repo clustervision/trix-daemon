@@ -133,7 +133,7 @@ class Backend:
         """
         if body:
             for name, unit in (body.get("services") or {}).items():
-                if not (UNIT_NAME.match(str(name)) and UNIT_NAME.match(str(unit))):
+                if not (UNIT_NAME.fullmatch(str(name)) and UNIT_NAME.fullmatch(str(unit))):
                     raise BadRequest(f"{name}: {unit} is not a systemd unit name")
             return declarations.write(PLUGIN, "catalogue", "", body)
         return declarations.read(PLUGIN, "catalogue", "", dict(DEFAULT_CATALOGUE))

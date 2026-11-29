@@ -142,7 +142,7 @@ def check_name(name: str, field: str = "name") -> None:
     """
     Refuse a name no job can be made from, naming the field it came in.
     """
-    if not isinstance(name, str) or not NAME_RULE.match(name):
+    if not isinstance(name, str) or not NAME_RULE.fullmatch(name):
         raise BadRequest(f"{field} must match {NAME_RULE.pattern}")
     if name in RESERVED_NAMES:
         raise BadRequest(f"{name} is reserved")
@@ -183,7 +183,7 @@ def check_media(media) -> None:
             if MEDIA_USERINFO.match(item):
                 raise BadRequest(f"media item {position} must not carry a user name or password: use "
                                  f"a mirror that needs none, a proxy, or a local mirror")
-        if not isinstance(item, str) or not MEDIA_RULE.match(item):
+        if not isinstance(item, str) or not MEDIA_RULE.fullmatch(item):
             raise BadRequest(f"media item {position} is not a URL (http, https or file) "
                              f"or an absolute path: {item!r}")
 
@@ -197,7 +197,7 @@ def check_mirrors(mirrors) -> None:
         raise BadRequest("mirrors must be a map of distribution/osrelease[/architecture] "
                          "to a list of sources")
     for key, media in mirrors.items():
-        found = MIRROR_KEY.match(key) if isinstance(key, str) else None
+        found = MIRROR_KEY.fullmatch(key) if isinstance(key, str) else None
         if not found or (found.group(3) and detect.norm_arch(found.group(3)) is None):
             raise BadRequest(f"mirrors key {key!r} is not <distribution>/<osrelease> or "
                              f"<distribution>/<osrelease>/<architecture>")
@@ -254,7 +254,7 @@ def entry_for(mirrors: dict, distribution: str, osrelease: str, arch: str) -> tu
     """
     keyed = {}
     for key, media in mirrors.items():
-        found = MIRROR_KEY.match(key)
+        found = MIRROR_KEY.fullmatch(key)
         keyed[(found.group(1), found.group(2), detect.norm_arch(found.group(3)))] = (key, media)
     return (keyed.get((distribution, osrelease, arch)) or keyed.get((distribution, osrelease, None))
             or (None, None))

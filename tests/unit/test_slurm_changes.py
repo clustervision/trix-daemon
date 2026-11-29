@@ -39,6 +39,7 @@ import logging
 import multiprocessing
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -478,14 +479,15 @@ def test_a_backup_that_is_not_a_plain_file_of_one_name_stops_a_save(slurm, monke
         os.link(target, backup)
     else:
         os.mkfifo(backup)
-    before = (os.lstat(backup), os.stat(target), target.read_bytes())
+    before = (_less_atime(os.lstat(backup)), _less_atime(os.stat(target)), target.read_bytes())
     slurm.plugin.drain(body=_drain())
     for verb in ("save", "restore"):
         refused = _outcome(_calls(slurm)[verb], _request())
         assert isinstance(refused, ServiceUnavailable), refused
         assert f"root cannot make {backup} ready for the {verb}" in str(refused)
     assert [run["argv"][-1] for run in slurm.ran] == ["drain"]
-    assert (os.lstat(backup), os.stat(target), target.read_bytes()) == before
+    assert (_less_atime(os.lstat(backup)), _less_atime(os.stat(target)),
+            target.read_bytes()) == before
     assert given == [(0, 4242)] * 2  # each verb's own try at the backup before it, no other
 
 
@@ -609,6 +611,14 @@ def test_the_render_writes_nothing_over_a_cut_save(slurm):
     with pytest.raises(BackendFailure) as refused:
         slurm.plugin.render_config()
     assert "cut short" in str(refused.value)
+
+
+def _less_atime(found: os.stat_result) -> tuple:
+    """
+    What a stat answers, less the time of the last read: a test reading the file to compare
+    its text moves that itself.
+    """
+    return tuple(found[:stat.ST_ATIME]) + tuple(found[stat.ST_MTIME:])
 
 
 def _hold(path: str, ready, done) -> None:

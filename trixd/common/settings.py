@@ -64,7 +64,7 @@ def seconds(value: str, fallback: int = 3600, bare: int = 1) -> int:
     text = str(value or "").strip()
     if not text:
         return fallback
-    found = _DURATION.match(text)
+    found = _DURATION.fullmatch(text)
     if not found:
         raise ValueError(f"{text} is not a duration such as 30s, 5m, 1h or 2d")
     unit = found.group(2).lower()
@@ -208,7 +208,7 @@ def size(value: str, fallback: int, bare: int = 1) -> int:
     text = str(value or "").strip()
     if not text:
         return fallback
-    found = _SIZE.match(text)
+    found = _SIZE.fullmatch(text)
     if not found:
         raise ValueError(f"{text} is not a size such as 512K, 8M, 64MB or 16MiB")
     unit = (found.group(2) or "").lower()
