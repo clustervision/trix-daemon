@@ -51,6 +51,7 @@ from trixd.core.security import keys
 from trixd.db import engine as database
 from trixd.plugins.luna import hashes, persons
 from trixd.plugins.luna.config import LUNA_INI_ENV
+from trixd.plugins.osimage import jobs as osimage_jobs
 from trixd.plugins.slurm import backend as slurm_backend
 
 PLUGIN_SOURCE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -117,6 +118,14 @@ def _own_luna_ini(monkeypatch):
     monkeypatch.delenv(LUNA_INI_ENV, raising=False)
     monkeypatch.setattr(hashes, "INTERVAL", 0)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _own_repos_dir(tmp_path, monkeypatch):
+    """
+    A finished build removes files from the repository directory: never the controller's own.
+    """
+    monkeypatch.setattr(osimage_jobs, "REPOS_DIR", str(tmp_path / "yum.repos.d"))
 
 
 @pytest.fixture(autouse=True)

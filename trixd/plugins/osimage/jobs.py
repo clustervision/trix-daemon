@@ -72,6 +72,9 @@ EXIT_CANCELLED: int = 143
 # left of it after this many seconds is killed.
 STOP_GRACE: int = 90
 
+# Where the books write the bootstrap repositories of a build on the controller.
+REPOS_DIR: str = "/etc/yum.repos.d"
+
 # The daemon's one writer lock for state.json: the request threads and the supervisor
 # read, decide and write, and the count behind the concurrency cap is read here too.
 LOCK = threading.Lock()
@@ -373,8 +376,9 @@ def prune(state_root: str, keep_days: int) -> list:
 def finish(jobdir: str, state: str, reason: str = "") -> dict:
     """
     End a job whose build process has ended: what the runner recorded, a lazy unmount of what
-    it left below its mount directory, said loudly, and the move. A mount table that
-    cannot be read does not keep the job running for ever; it is said instead. A job
+    it left below its mount directory, said loudly, the bootstrap repositories the books left
+    on the controller, and the move. A mount table that cannot be read does not keep the
+    job running for ever; it is said instead. A job
     that already ended, because a cancel and the supervisor met, answers what is recorded.
     """
     result = read_json(jobdir, RESULT)
@@ -386,6 +390,11 @@ def finish(jobdir: str, state: str, reason: str = "") -> dict:
         LOGGER.error("the mount table below %s could not be read: %s", jobdir, error)
     if left:
         LOGGER.error("still mounted below %s after a lazy unmount: %s", jobdir, ", ".join(left))
+    # Under the lock and while still running, so no new build of the name has written its own.
+    with LOCK:
+        held = read_state(jobdir)
+        if held["state"] == "running":
+            _remove_bootstrap_repos(held["name"])
     try:
         return move(jobdir, state, reason or result.get("reason", ""), exit=result.get("exit"))
     except Conflict:
@@ -394,6 +403,32 @@ def finish(jobdir: str, state: str, reason: str = "") -> dict:
             raise
         LOGGER.info("build %s had already ended as %s", held["name"], held["state"])
         return held
+
+
+def _remove_bootstrap_repos(name: str) -> None:
+    """
+    The bootstrap repositories the books wrote on the controller for this image, which the
+    books remove only when they reach their end. The ':' ends the image name, so no other
+    image's files match.
+    """
+    prefix = f"el-bootstrap-{name}:"
+    try:
+        left = sorted(entry for entry in os.listdir(REPOS_DIR)
+                      if entry.startswith(prefix) and entry.endswith(".repo"))
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        LOGGER.error("could not look for the bootstrap repositories of %s in %s: %s", name,
+                     REPOS_DIR, error)
+        return
+    for entry in left:
+        where = os.path.join(REPOS_DIR, entry)
+        try:
+            os.remove(where)
+        except OSError as error:
+            LOGGER.error("could not remove %s, left by the build of %s: %s", where, name, error)
+        else:
+            LOGGER.info("removed %s, left by the build of %s", where, name)
 
 
 def _signal_group(process: subprocess.Popen, sig: int) -> None:
