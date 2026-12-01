@@ -732,11 +732,25 @@ def test_an_ubuntu_archive_on_aarch64_gets_the_foreign_debootstrap_variables(tmp
     assert answer["variables"] == {
         "package_arch": "aa64",
         "image_debootstrap_flags": "--arch=arm64 --foreign",
+        "image_arch": "aarch64",
         "ubuntu_distribution_release": "noble",
         "ubuntu_distribution_source": f"file://{tmp_path}/",
     }
     with pytest.raises(BadRequest, match="the archive carries .*; pass arch"):
         rules.verdict(detect.identify_all([str(tmp_path)]))
+
+
+def test_an_ubuntu_image_names_its_arch_for_the_client_package_url():
+    """
+    The books take the luna2-client deb's arch from image_arch, else the controller's: an
+    aarch64 record of every release the books build names it, an x86_64 record does not.
+    """
+    controller = {"family": "redhat", "distro": "rocky", "release": "9", "dotrelease": "9.6"}
+    for osrelease in ("22.04", "24.04", "26.04"):
+        arm = rules.placement("ubuntu", osrelease, "aarch64", controller, "x86_64")
+        assert arm["variables"].get("image_arch") == "aarch64", osrelease
+        x86 = rules.placement("ubuntu", osrelease, "x86_64", controller, "x86_64")
+        assert "image_arch" not in x86["variables"], osrelease
 
 
 def test_the_verdict_carries_nothing_the_books_hold_or_derive(tmp_path):
