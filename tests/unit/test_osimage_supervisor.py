@@ -560,3 +560,71 @@ def test_a_build_this_daemon_holds_no_process_for_is_left_alone(root, children, 
     watcher.relay()
     assert jobs.read_state(jobdir) == before and said == []
     assert children.signals == [] and children.calls == []
+
+
+# The bootstrap repositories of rocky9 the books write, and files that only look like them.
+BOOTSTRAP_OWN: tuple = ("el-bootstrap-rocky9:10.repo", "el-bootstrap-rocky9:list-10-baseos.repo")
+BOOTSTRAP_OTHERS: tuple = ("el-bootstrap-rocky9-arm:10.repo", "el-bootstrap-rocky9-arm:list-10-baseos.repo",
+                           "el-bootstrap-rocky9:10.repo.rpmsave", "rocky.repo")
+
+
+def _bootstrap_left() -> list:
+    """
+    The repository directory as the books leave it after a build of rocky9 that did not
+    reach their end; answers what is in it.
+    """
+    os.makedirs(jobs.REPOS_DIR, exist_ok=True)
+    for name in BOOTSTRAP_OWN + BOOTSTRAP_OTHERS:
+        with open(os.path.join(jobs.REPOS_DIR, name), "w", encoding="utf-8") as handle:
+            handle.write("[x]\nenabled=0\n")
+    return sorted(os.listdir(jobs.REPOS_DIR))
+
+
+@pytest.mark.parametrize("result, code, started_ago, state", [
+    ({"ok": True, "exit": 0, "reason": ""}, 0, 0, "done"),
+    ({"ok": False, "exit": 1, "reason": "ansible-playbook exited 2"}, 1, 0, "failed"),
+    ({"ok": False, "exit": 143, "reason": "cancelled"}, 143, 0, "cancelled"),
+    (None, -9, 0, "failed"),
+    ({"ok": False, "exit": 143, "reason": "cancelled"}, None, 22000, "failed"),
+], ids=["done", "book failed", "runner cancelled", "no result", "over its limit"])
+def test_a_build_that_ends_leaves_no_bootstrap_repository_of_its_image(root, children, result, code,
+                                                                       started_ago, state):
+    """
+    However a build ends, the bootstrap repositories the books wrote for its image are gone,
+    and nothing of another image, whose name may start with this one's, is touched.
+    """
+    state_root, commands = root
+    assert _bootstrap_left() == sorted(BOOTSTRAP_OWN + BOOTSTRAP_OTHERS)
+    child = children.spawn() if code is None else children.spawn(code=code)
+    jobdir = _running(state_root, "rocky9", result, started_ago=started_ago, child=child)
+    supervisor.Supervisor().once()
+    assert sorted(os.listdir(jobs.REPOS_DIR)) == sorted(BOOTSTRAP_OTHERS)
+    assert jobs.read_state(jobdir)["state"] == state
+
+
+def test_the_cancel_of_a_build_a_restart_left_removes_its_bootstrap_repositories(root, children):
+    """
+    What a restart leaves, a job running with no process, keeps its files until the cancel
+    route clears the job, which removes them.
+    """
+    state_root, commands = root
+    _bootstrap_left()
+    jobdir = _running(state_root, "rocky9")
+    supervisor.Supervisor().once()
+    assert jobs.read_state(jobdir)["state"] == "running"
+    backend.Backend().cancel("rocky9")
+    assert sorted(os.listdir(jobs.REPOS_DIR)) == sorted(BOOTSTRAP_OTHERS)
+    assert jobs.read_state(jobdir)["state"] == "cancelled"
+
+
+def test_a_build_that_already_ended_removes_nothing_when_finished_again(root, children):
+    """
+    A cancel and the supervisor can meet on one job; the second finds it ended and leaves
+    the files of that name alone, which by then may be a new build's.
+    """
+    state_root, commands = root
+    jobdir = _running(state_root, "rocky9")
+    jobs.finish(jobdir, "failed", "exceeded 21600 s")
+    _bootstrap_left()
+    jobs.finish(jobdir, "cancelled", "cancelled by tester")
+    assert sorted(os.listdir(jobs.REPOS_DIR)) == sorted(BOOTSTRAP_OWN + BOOTSTRAP_OTHERS)
