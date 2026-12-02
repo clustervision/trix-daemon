@@ -2548,6 +2548,7 @@ class _Luna:
         self.seen = []
         self.issued = []
         self.refused = set()
+        self.refuses_issued = False
         self.posted_to = []
         self.sent_to = []
         monkeypatch.setattr(credentials.requests, "post", self.post)
@@ -2578,7 +2579,8 @@ class _Luna:
             return SimpleNamespace(content=json.dumps(body).encode(), status_code=201,
                                    headers={"content-type": "application/json"})
         self.seen.append((headers or {}).get("x-access-tokens"))
-        if self.seen[-1] in self.refused:
+        if self.seen[-1] in self.refused or (
+                self.refuses_issued and self.seen[-1] in self.issued):
             return SimpleNamespace(content=b'{"message": "Token is invalid"}', status_code=401,
                                    headers={"content-type": "application/json"})
         return SimpleNamespace(content=b'{"answered": true}', status_code=200,
@@ -3069,7 +3071,7 @@ def test_a_call_is_sent_again_once_only_and_then_the_client_is_asked(
     _delegate(monkeypatch)
     stale = _luna_minted(PERSON, seconds=200)
     luna.refused.add(stale)
-    luna.refused.add(_luna_minted(PERSON))
+    luna.refuses_issued = True
     _luna_folder(harry.home, token=stale)
 
     answer = client.get("/api/v1/luna/whoami", headers=harry.headers)
@@ -3327,7 +3329,8 @@ def test_a_plugin_s_call_refused_twice_asks_the_person_to_sign_in(
     """
     harry, luna, persons, person = _person_calls(client, headers, tmp_path, monkeypatch)
     stale = _luna_minted(PERSON, seconds=200)
-    luna.refused.update({stale, _luna_minted(PERSON)})
+    luna.refused.add(stale)
+    luna.refuses_issued = True
     _luna_folder(harry.home, token=stale)
     call = getattr(persons, "call", lambda *args, **kwargs: None)
 
@@ -3345,7 +3348,7 @@ def test_a_plugin_s_call_with_a_token_just_signed_in_for_is_not_sent_again(
     answer, sent once and returned as it is.
     """
     _, luna, persons, person = _person_calls(client, headers, tmp_path, monkeypatch)
-    luna.refused.add(_luna_minted(PERSON))
+    luna.refuses_issued = True
     call = getattr(persons, "call", lambda *args, **kwargs: None)
 
     answer = call(person, "GET", "whoami")
