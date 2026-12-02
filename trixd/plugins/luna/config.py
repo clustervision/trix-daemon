@@ -32,6 +32,7 @@ __status__      = "Production"
 
 import os
 import threading
+import urllib.parse
 from configparser import RawConfigParser
 
 from trixd.common import logging as trixlog
@@ -191,6 +192,14 @@ class LunaConfig:
         return f"{self.protocol}://{self.endpoint}"
 
     @property
+    def host(self) -> str:
+        """
+        The host part of Luna's address, which no proxy is ever asked to reach: Luna is
+        the controller's own daemon.
+        """
+        return urllib.parse.urlsplit(self.base).hostname or ""
+
+    @property
     def secret(self) -> str:
         """
         The token secret both daemons share. An empty one, as a fresh pip install ships,
@@ -217,3 +226,16 @@ def current() -> LunaConfig:
     if _config is None or _config.path != path:
         _config = LunaConfig(path)
     return _config
+
+
+def exempt_from_proxy(env: dict) -> dict:
+    """
+    The no_proxy and NO_PROXY of env with Luna's host added, for a process that calls Luna
+    under an environment that names a proxy.
+    """
+    host = current().host
+    out = {}
+    for name in ("no_proxy", "NO_PROXY"):
+        held = [part for part in env.get(name, "").split(",") if part]
+        out[name] = ",".join(held if host in held else held + [host])
+    return out

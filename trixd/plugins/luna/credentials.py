@@ -33,6 +33,7 @@ __status__      = "Production"
 import os
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -176,9 +177,11 @@ def _sign_in(username: str, password: str, refused: TrixdError = None,
     asked = {"username": username, "password": password}
     if on_behalf_of:
         asked["on_behalf_of"] = on_behalf_of
+    where = base or config.base
     try:
-        answer = requests.post(f"{base or config.base}/token", json=asked,
-                               timeout=luna_config.TIMEOUT, verify=config.verify)
+        answer = requests.post(f"{where}/token", json=asked,
+                               timeout=luna_config.TIMEOUT, verify=config.verify,
+                               proxies={"no_proxy": urllib.parse.urlsplit(where).hostname})
     except requests.RequestException as error:
         raise ServiceUnavailable(f"Luna is not answering: {error}") from None
     if refused is not None and answer.status_code in (401, 403):

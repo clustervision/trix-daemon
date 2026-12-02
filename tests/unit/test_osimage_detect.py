@@ -36,10 +36,12 @@ import io
 import json
 import os
 import re
+import socket
 import struct
 import tarfile
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -828,3 +830,86 @@ def test_each_refused_kind_is_refused_in_one_sentence(tmp_path):
         rules.verdict(disc)
     with pytest.raises(BadRequest, match="no luna2-client is published for riscv64"):
         rules.verdict(detect.identify_all([str(tmp_path / "ubuntu")], want_arch="riscv64"), arch="riscv64")
+
+
+def _closed_port() -> int:
+    """
+    A local port nothing listens on.
+    """
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_a_source_that_cannot_be_reached_says_so_and_not_that_it_has_no_metadata():
+    """
+    A refused connection is not a mirror without .treeinfo: the operator is told what
+    failed, where.
+    """
+    url = f"http://127.0.0.1:{_closed_port()}/"
+    found, code = detect.identify(url)
+    assert code == 1
+    assert found["error"].startswith(f"cannot read the source: {url}"), found["error"]
+    assert "no self-describing metadata" not in found["error"]
+
+
+def test_a_mirror_that_answers_with_nothing_found_keeps_its_message(tmp_path):
+    """
+    A server that answers, with 404 for every probe, is a mirror without metadata, and
+    still says that.
+    """
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler,
+                                            directory=str(tmp_path)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        found, code = detect.identify(f"http://127.0.0.1:{server.server_address[1]}/")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+    assert code == 1
+    assert found["error"].startswith("no self-describing metadata found"), found["error"]
+
+
+def test_a_failure_through_a_proxy_names_the_proxy_and_never_its_login(monkeypatch):
+    """
+    The proxy of the environment is the first suspect when a source cannot be reached, so
+    its host and port are in the message; the user and password in its address are not.
+    """
+    port = _closed_port()
+    monkeypatch.setenv("http_proxy", f"http://proxyuser:s3cretpw@127.0.0.1:{port}")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    found, code = detect.identify("http://mirror.invalid/rocky/")
+    assert code == 1
+    assert f"(through the proxy 127.0.0.1:{port})" in found["error"], found["error"]
+    assert "s3cretpw" not in found["error"] and "proxyuser" not in found["error"]
+
+
+def test_a_source_the_proxy_is_not_asked_for_does_not_name_it(monkeypatch):
+    """
+    no_proxy is honoured: a source it covers is not said to have gone through the proxy.
+    """
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{_closed_port()}")
+    monkeypatch.setenv("no_proxy", "mirror.invalid")
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    found, _ = detect.identify("http://mirror.invalid/rocky/")
+    assert "through the proxy" not in found["error"], found["error"]
+
+
+def test_a_proxy_login_that_is_not_percent_encoded_is_said_so_and_not_shown(monkeypatch):
+    """
+    A password with @ : / or # breaks the proxy's address: the source is refused with a
+    hint, not a traceback, and no part of the login is in the message.
+    """
+    monkeypatch.setenv("http_proxy", "http://proxyuser:p@ss:w/rd#1@127.0.0.1:3128")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    found, code = detect.identify("http://mirror.invalid/rocky/")
+    assert code == 1
+    assert "percent-encoded" in found["error"], found["error"]
+    assert "p@ss" not in found["error"] and "w/rd" not in found["error"]

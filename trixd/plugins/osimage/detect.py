@@ -40,6 +40,7 @@ __email__       = "sumit.sharma@clustervision.com"
 __status__      = "Production"
 
 import configparser
+import http.client
 import json
 import os
 import posixpath
@@ -139,6 +140,23 @@ def norm_arch(a: str) -> str:
     return ARCH_ALIASES.get((a or "").strip().lower())
 
 
+def via_proxy(url: str) -> str:
+    """
+    " (through the proxy host:port)" when the environment sends this url through one, else
+    nothing, so a failure that is the proxy's says so. The proxy's login is never shown.
+    """
+    parts = urllib.parse.urlsplit(url)
+    proxy = urllib.request.getproxies().get(parts.scheme)
+    if not proxy or not parts.hostname or urllib.request.proxy_bypass(parts.hostname):
+        return ""
+    where = urllib.parse.urlsplit(proxy if "://" in proxy else "//" + proxy)
+    try:
+        port = f":{where.port}" if where.port else ""
+    except ValueError:
+        return " (through a proxy whose address is not a valid URL: a login with @, :, / or # is percent-encoded)"
+    return f" (through the proxy {where.hostname}{port})"
+
+
 # readers: one interface (read(path) gives bytes or None, listdir(path) gives names or None)
 # over every source kind
 class Http:
@@ -147,16 +165,31 @@ class Http:
     def __init__(self, base: str, deadline: Deadline = None) -> None:
         self.base = base if base.endswith("/") else base + "/"
         self.deadline = deadline or Deadline()
+        # Whether any request was answered, and why the last one that was not could not be.
+        self.answered = False
+        self.unreachable = ""
 
     def url(self, rel: str) -> str:
         return urllib.parse.urljoin(self.base, rel)
 
     def read(self, rel: str, limit: int = READ_LIMIT) -> bytes:
         timeout = self.deadline.timeout()
+        url = self.url(rel)
         try:
-            with urllib.request.urlopen(self.url(rel), timeout=timeout) as r:
-                return r.read(limit)
-        except (urllib.error.URLError, OSError, ValueError):
+            with urllib.request.urlopen(url, timeout=timeout) as r:
+                data = r.read(limit)
+            self.answered = True
+            return data
+        except urllib.error.HTTPError as error:
+            # The server answered, usually that the file is not there; a proxy asking
+            # for a login did not.
+            if error.code == 407:
+                self.unreachable = f"{url}: {error}{via_proxy(url)}"
+            else:
+                self.answered = True
+            return None
+        except (urllib.error.URLError, OSError, ValueError, http.client.InvalidURL) as error:
+            self.unreachable = f"{url}: {getattr(error, 'reason', error)}{via_proxy(url)}"
             return None
 
     def listdir(self, rel: str) -> list:
@@ -776,6 +809,7 @@ def identify(source: str, want_arch: str = None, suite: str = None, deadline: De
     f = Finding(source=source)
     is_url = re.match(r"^(https?|ftp|file)://", source) is not None
     low = source.lower().split("?")[0]
+    reader = None
     try:
         if low.endswith(".iso"):
             f["kind"] = "iso"
@@ -798,7 +832,7 @@ def identify(source: str, want_arch: str = None, suite: str = None, deadline: De
                 f["arch"] = f.get("arch") or norm_arch(t.oci["architecture"])
         elif is_url:
             f["kind"] = "repository"
-            h = Http(source, deadline)
+            h = reader = Http(source, deadline)
             ok = probe_tree(h, f, want_arch, suite, release)
         elif os.path.isdir(source):
             f["kind"] = "directory"
@@ -816,8 +850,13 @@ def identify(source: str, want_arch: str = None, suite: str = None, deadline: De
             raise ValueError("not a URL, an .iso, a rootfs tarball or a directory")
     except (OSError, ValueError, tarfile.TarError, struct.error, Expired) as e:
         f["error"] = str(e)
+        if reader is not None and not reader.answered and reader.unreachable:
+            f["error"] += f"; {reader.unreachable}"
         return f, 1
     if not ok:
+        if reader is not None and not reader.answered and reader.unreachable:
+            f["error"] = f"cannot read the source: {reader.unreachable}"
+            return f, 1
         f["error"] = ("no self-describing metadata found (.treeinfo, .disk/info, dists/*/Release, "
                       "media.1/products, os-release)")
         return f, 1

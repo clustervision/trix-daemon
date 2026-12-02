@@ -83,7 +83,8 @@ class LunaClient:
             try:
                 answer = self.session.request(
                     method, url, headers=self._headers(renew=attempt == 2), json=payload,
-                    params=params, timeout=luna_config.TIMEOUT, verify=config.verify)
+                    params=params, timeout=luna_config.TIMEOUT, verify=config.verify,
+                    proxies={"no_proxy": config.host})
             except requests.RequestException as error:
                 raise ServiceUnavailable(f"Luna is not answering: {error}") from None
             if answer.status_code in (401, 403) and attempt == 1:
