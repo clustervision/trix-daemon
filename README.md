@@ -169,7 +169,7 @@ Python 3.10 or newer.
 
 ```
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt pytest httpx
+pip install -r requirements.txt pytest httpx2
 pip install -e .
 mkdir -p dev
 ```
@@ -506,7 +506,7 @@ change passes through it.
 ## Tests
 
 ```
-pip install pytest httpx
+pip install pytest httpx2
 python -m pytest
 ```
 
