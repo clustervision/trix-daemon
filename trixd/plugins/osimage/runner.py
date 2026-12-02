@@ -56,6 +56,7 @@ import time
 import traceback
 
 from trixd.common.errors import BadRequest, BackendFailure, ServiceUnavailable
+from trixd.plugins.luna import config as luna_config
 from trixd.plugins.osimage import checkout, detect, jobs, mounts, rules
 from trixd.utils import files, shell
 
@@ -430,6 +431,7 @@ class Build:
         argv = playbook_argv(request, verdict, settings)
         env = dict(os.environ)
         env.update(playbook_env(settings, inventory_sources(settings["books"], hosts)))
+        env.update(luna_config.exempt_from_proxy(env))
         if self.cancelled:
             # The stop arrived during the preparation: the book is not started.
             return

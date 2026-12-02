@@ -233,6 +233,10 @@ endpoints:
       it and the result is read and packed from the path. `architecture` is taken in
       Luna's words or the kernel's; one no client is published for is refused. Luna calls
       under the account trixd.ini names.
+      The sources and the books archive are fetched through the proxy the daemon's environment names
+      (`http_proxy`, `https_proxy`, `no_proxy`), the build gets the same environment, and Luna's own
+      host is never sent to a proxy; a source that cannot be reached is refused with the reason, and
+      the proxy when one was used.
     request_example: {image: rocky9, request_id: "1761818733.1234567891234", path: /trinity/images/rocky9, distribution: redhat, osrelease: "9.6", architecture: x86}
     response:
       description: The build, now running

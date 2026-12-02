@@ -1699,3 +1699,23 @@ def test_what_a_runner_recorded_below_the_tree_is_lazily_unmounted_when_the_job_
     (tmp_path / "state" / "img" / "tree-mounts").write_text(f"{mounted}\n{gone}\n")
     jobs.finish(jobdir, "failed")
     assert [argv for argv in calls if argv[0] == "umount"] == [["umount", "-l", "--", mounted]]
+
+
+def test_the_book_is_never_told_to_ask_a_proxy_for_luna(tmp_path, monkeypatch, sigterm_restored):
+    """
+    The book's inventory and its own calls reach Luna on this controller, so Luna's host is
+    in the no_proxy of its environment, after what the daemon already held, whether or not
+    a proxy is named.
+    """
+    ini = tmp_path / "luna.ini"
+    ini.write_text("[API]\nENDPOINT = luna.test:7050\nPROTOCOL = https\n", encoding="utf-8")
+    monkeypatch.setenv("TRIXD_LUNA_INI", str(ini))
+    monkeypatch.setenv("https_proxy", "http://proxy.test:3128")
+    monkeypatch.setenv("no_proxy", ".cluster")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    jobdir, started, _ = _job(tmp_path, monkeypatch, kernels=("5.14.0-503.el9",))
+    assert runner.Build(jobdir).run() == 0
+    (_, kwargs), = started
+    assert kwargs["env"]["no_proxy"] == ".cluster,luna.test"
+    assert kwargs["env"]["NO_PROXY"] == "luna.test"
+    assert kwargs["env"]["https_proxy"] == "http://proxy.test:3128"
