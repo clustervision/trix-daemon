@@ -81,22 +81,41 @@ FAMILIES = {
              "collections": ("community.general", "ansible.posix"), "galaxy_roles": ()},
 }
 
-# Per arch: whether a build is offered, and the book variables of a foreign arch, by family
-# where they spell it differently. riscv64 and ppc64le are refused until a client package exists.
+# Per arch: whether a build is offered, and the directory of the books' package lists for an
+# image of it. Every arch names its own: the books' fallback is the controller's arch.
+# riscv64 and ppc64le are refused until a client package exists.
 ARCHES = {
-    "x86_64": {"enabled": True, "variables": {}, "family_variables": {}, "skip_tags": []},
-    "aarch64": {"enabled": True, "variables": {"package_arch": "aa64"},
-                "family_variables": {"redhat": {"image_arch": "aarch64"},
-                                     "debian": {"image_debootstrap_flags": "--arch=arm64 --foreign",
-                                                "image_arch": "aarch64"}},
-                "skip_tags": []},
+    "x86_64": {"enabled": True, "package_arch": "x64", "skip_tags": []},
+    "aarch64": {"enabled": True, "package_arch": "aa64", "skip_tags": []},
     "riscv64": {"enabled": False, "refusal": "no luna2-client is published for riscv64",
-                "variables": {},
-                "family_variables": {"debian": {"image_debootstrap_flags": "--arch=riscv64 --foreign"}},
-                "skip_tags": ["monitoring", "slurm"]},
+                "package_arch": None, "skip_tags": ["monitoring", "slurm"]},
     "ppc64le": {"enabled": False, "refusal": "no luna2-client is published for ppc64le",
-                "variables": {}, "family_variables": {}, "skip_tags": []},
+                "package_arch": None, "skip_tags": []},
 }
+
+# Per family: what its books are told only when the image is not the controller's arch. They
+# read image_arch as "foreign", so a build for the controller's own arch must not carry it.
+# A family without an entry has no foreign build.
+FOREIGN = {
+    "redhat": lambda arch: {"image_arch": arch},
+    "debian": lambda arch: {"image_arch": arch,
+                            "image_debootstrap_flags": f"--arch={detect.DEB_ARCH[arch]} --foreign"},
+}
+
+
+def arch_variables(arch: str, family: str, machine: str) -> dict:
+    """
+    The book variables of an image of arch on a controller of arch machine: where its
+    package lists are, and what the family adds when the arch is not the controller's.
+    """
+    variables = {"package_arch": ARCHES[arch]["package_arch"]}
+    if arch != machine:
+        if family not in FOREIGN:
+            raise BadRequest(f"the books build no {arch} {FAMILIES[family]['distribution']} image "
+                             f"on this {machine} controller")
+        variables.update(FOREIGN[family](arch))
+    return variables
+
 
 # What a source that identifies a distribution but cannot seed a build is told.
 SEED_ONLY: tuple = ("rootfs-tarball", "oci-archive", "rootfs-directory")
@@ -317,8 +336,7 @@ def placement(distribution: str, osrelease: str, arch: str, controller: dict, ma
         raise BadRequest(f"osrelease {osrelease} is not a release number the books take: "
                          f"{REFUSALS['no_source']}")
     offered = ARCHES[arch]
-    variables = dict(offered["variables"])
-    variables.update(offered["family_variables"].get(family, {}))
+    variables = {}
     if family == "redhat":
         own = f"{controller.get('distro') or 'unknown'} {controller.get('release') or 'unknown'}"
         if controller.get("family") != "redhat" or controller.get("release") != release:
@@ -415,13 +433,11 @@ def repository_verdict(findings: list, distribution: str, osrelease: str, arch: 
                              "image_baseurl": ("file://" + posixpath.join(IMAGE_REPOSITORIES, ident)
                                                if local else baseurl),
                              "path": local})
-    variables = dict(offered["variables"])
-    variables.update(offered["family_variables"].get("redhat", {}))
-    variables.update({"image_el_releasever": release,
-                      "image_el_release_packages": list(REPOSITORY_RELEASE_PACKAGES),
-                      "image_el_repos": [{"id": r["id"], "baseurl": r["baseurl"],
-                                          "image_baseurl": r["image_baseurl"]}
-                                         for r in repositories]})
+    variables = {"image_el_releasever": release,
+                 "image_el_release_packages": list(REPOSITORY_RELEASE_PACKAGES),
+                 "image_el_repos": [{"id": r["id"], "baseurl": r["baseurl"],
+                                     "image_baseurl": r["image_baseurl"]}
+                                    for r in repositories]}
     count = f"{len(repositories)} repositor" + ("ies" if len(repositories) > 1 else "y")
     return {"detected": f"{distribution} {osrelease} {arch} from {count}",
             "family": "redhat", "distribution": distribution, "distro": distribution,
@@ -494,9 +510,7 @@ def verdict(findings: list, arch: str = None, suite: str = None) -> dict:
     arch = _arch_of(identifying, detect.norm_arch(arch) if arch else None)
     base = _base_of(findings, identifying, family)
 
-    variables = dict(ARCHES[arch]["variables"])
-    variables.update(ARCHES[arch]["family_variables"].get(family, {}))
-    variables.update(_family_variables(family, findings[base], release, dotrelease, suite))
+    variables = dict(_family_variables(family, findings[base], release, dotrelease, suite))
     for key, value in variables.items():
         if value in (None, ""):
             raise BadRequest(f"the books need {key} and neither the request nor the sources give it")

@@ -813,8 +813,10 @@ def test_a_job_without_sources_runs_the_book_with_no_source_override(tmp_path, m
             given.update(json.loads(argv[number + 1]) if argv[number + 1].startswith("{")
                          else dict([argv[number + 1].split("=", 1)]))
     assert set(given) == {"image_name", "ansible_remote_tmp", "ansible_service_mgr",
-                          "ansible_become", "image_proc_mount", "trix_images", "image_chroot_cmd"}
-    assert verdict["variables"] == {} and verdict["base"] is None
+                          "ansible_become", "image_proc_mount", "trix_images", "image_chroot_cmd",
+                          "package_arch"}
+    assert given["package_arch"] == "x64"
+    assert verdict["variables"] == {"package_arch": "x64"} and verdict["base"] is None
     assert kwargs["cwd"] == str(tmp_path / "repo" / "site")
     lines = [line["message"] for line in jobs.lines_since(jobdir)[0]]
     assert lines[:2] == ["no mirrors: this controller's own repositories",
@@ -1719,3 +1721,117 @@ def test_the_book_is_never_told_to_ask_a_proxy_for_luna(tmp_path, monkeypatch, s
     assert kwargs["env"]["no_proxy"] == ".cluster,luna.test"
     assert kwargs["env"]["NO_PROXY"] == "luna.test"
     assert kwargs["env"]["https_proxy"] == "http://proxy.test:3128"
+
+
+# The directory of the books' package lists for each arch an image can be built for.
+BOOKS_PACKAGE_DIRECTORY = {"x86_64": "x64", "aarch64": "aa64"}
+OFFERED = sorted(arch for arch, row in rules.ARCHES.items() if row["enabled"])
+CELLS = [(family, image, machine) for family in ("redhat", "debian")
+         for image in OFFERED for machine in OFFERED]
+FOREIGN_NAMES = ("image_arch", "image_debootstrap_flags")
+
+
+def _arch_build(tmp_path, monkeypatch, family: str, image: str, machine: str) -> tuple:
+    """
+    A build of one family's image of arch image on a controller of arch machine, a mirror
+    root for RedHat and no source for Ubuntu, run as far as the verdict. Answers the
+    variables the books are given and the commands the daemon ran.
+    """
+    where = tmp_path / f"{family}-{image}-on-{machine}"
+    where.mkdir()
+    commands = Commands()
+    if family == "redhat":
+        media = [rocky_root(str(where / "mirror"), "9.8", image)]
+        jobdir, _, _ = _job(where, monkeypatch, media=media, architecture=image, commands=commands)
+    else:
+        jobdir, _, _ = _job(where, monkeypatch, media=None, osrelease="24.04", distribution="ubuntu",
+                            architecture=image, commands=commands)
+        _books_file(where, "defaults/main.yml", UBUNTU_RELEASES)
+    monkeypatch.setattr(runner.platform, "machine", lambda: machine)
+    runner.Build(jobdir).run()
+    return jobs.read_json(jobdir, jobs.VERDICT)["variables"], commands
+
+
+@pytest.mark.parametrize("family, image, machine", CELLS)
+def test_an_image_is_given_its_own_package_lists_whatever_the_controller(tmp_path, monkeypatch, sigterm_restored,
+                                                                         family, image, machine):
+    """
+    The books read the controller's arch to choose their package lists unless told, so
+    every arch, the controller's own included, names the lists of the image.
+    """
+    variables, _ = _arch_build(tmp_path, monkeypatch, family, image, machine)
+    assert variables.get("package_arch") == BOOKS_PACKAGE_DIRECTORY[image]
+
+
+@pytest.mark.parametrize("family, image, machine", CELLS)
+def test_only_a_foreign_build_is_given_the_foreign_variables(tmp_path, monkeypatch, sigterm_restored,
+                                                             family, image, machine):
+    """
+    The books read image_arch as "this image is foreign" and debootstrap's flags as a first
+    stage only, so a build for the controller's own arch carries neither, and a foreign
+    one carries both where its family has them, whichever of the two arches is the controller's.
+    """
+    variables, _ = _arch_build(tmp_path, monkeypatch, family, image, machine)
+    foreign = {key: variables[key] for key in FOREIGN_NAMES if key in variables}
+    if image == machine:
+        assert foreign == {}
+    elif family == "redhat":
+        assert foreign == {"image_arch": image}
+    else:
+        assert foreign == {"image_arch": image,
+                           "image_debootstrap_flags": f"--arch={detect.DEB_ARCH[image]} --foreign"}
+
+
+def test_no_arch_is_the_one_whose_builds_are_given_nothing(tmp_path, monkeypatch, sigterm_restored):
+    """
+    Native builds of every arch are given the same variables by name, and so are foreign
+    builds, per family: no row of the table is a default the others differ from.
+    """
+    for family in ("redhat", "debian"):
+        for native in (True, False):
+            named = {image: frozenset(_arch_build(tmp_path, monkeypatch, family, image,
+                                                  image if native else next(a for a in OFFERED if a != image))[0])
+                     for image in OFFERED}
+            assert len(set(named.values())) == 1, (family, "native" if native else "foreign", named)
+
+
+@pytest.mark.parametrize("family, image, machine", CELLS)
+def test_the_emulator_is_registered_when_the_image_is_not_the_controllers_arch(tmp_path, monkeypatch,
+                                                                               sigterm_restored, family,
+                                                                               image, machine):
+    """
+    The same comparison of the two arches that chooses the variables chooses the emulator:
+    registered for the image's arch when it is not the controller's, and not otherwise.
+    """
+    _, commands = _arch_build(tmp_path, monkeypatch, family, image, machine)
+    asked = [argv[-1] for argv in commands.of("python3") if "utils.qemu_static" in argv]
+    assert asked == ([] if image == machine else [image])
+
+
+def test_every_arch_that_is_offered_has_a_package_directory_and_a_debian_name():
+    """
+    A new arch is not offered before the books' directory and debootstrap's name for it
+    are written down here and in the table.
+    """
+    assert set(OFFERED) <= set(BOOKS_PACKAGE_DIRECTORY)
+    assert set(OFFERED) <= set(detect.DEB_ARCH)
+    for arch in OFFERED:
+        assert rules.ARCHES[arch]["package_arch"] == BOOKS_PACKAGE_DIRECTORY[arch]
+
+
+def test_a_leap_image_of_another_arch_than_the_controllers_is_refused(tmp_path, monkeypatch, sigterm_restored):
+    """
+    The books have no way to build a Leap image of another arch than the controller's and
+    would build the controller's own under the record's name, so the build ends naming it
+    before the book runs.
+    """
+    jobdir, started, _ = _job(tmp_path, monkeypatch, media=[LEAP_MIRROR], osrelease="15.6",
+                              distribution="opensuse", architecture="aarch64",
+                              kernels=("5.14.21-150600",))
+    mirror = detect.Finding(source=LEAP_MIRROR, kind="repository", family="suse", distro="opensuse-leap",
+                            release="15", dotrelease="15.6", arch="aarch64")
+    monkeypatch.setattr(detect, "identify_all", lambda media, want_arch=None, release=None: [mirror])
+    _books_file(tmp_path, "templates/opensuse-repo.j2", "baseurl={{ opensuse_repo_baseurl }}\n")
+    assert runner.Build(jobdir).run() == 1
+    assert _result(jobdir)["reason"] == "the books build no aarch64 opensuse image on this x86_64 controller"
+    assert started == []

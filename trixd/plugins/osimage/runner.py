@@ -472,6 +472,9 @@ class Build:
             else:
                 verdict = rules.placement(request["distribution"], request["osrelease"], arch,
                                           controller_release(), platform.machine())
+            verdict["variables"] = dict(rules.arch_variables(verdict["arch"], verdict["family"],
+                                                             platform.machine()),
+                                        **verdict["variables"])
             rules.check_books(verdict, books)
         except BadRequest as error:
             raise Failed(error.message) from None

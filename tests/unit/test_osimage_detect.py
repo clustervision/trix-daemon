@@ -288,7 +288,8 @@ def test_without_a_source_the_books_place_what_they_hold():
     assert own["detected"] == "redhat 9.6 x86_64 from no source, this controller's own repositories"
     assert (own["distribution"], own["release"], own["dotrelease"]) == ("redhat", "9", "9.6")
     arm = rules.placement("redhat", "9", "aarch64", controller, "aarch64")
-    assert arm["variables"] == {"package_arch": "aa64", "image_arch": "aarch64"}
+    assert arm["variables"] == {}
+    assert rules.arch_variables("aarch64", "redhat", "aarch64") == {"package_arch": "aa64"}
     with pytest.raises(BadRequest, match="without a source the books build no aarch64 redhat image on "
                                          "this x86_64 controller: name a source"):
         rules.placement("redhat", "9", "aarch64", controller, "x86_64")
@@ -732,38 +733,42 @@ def test_an_ubuntu_archive_on_aarch64_gets_the_foreign_debootstrap_variables(tmp
     assert answer["detected"] == "ubuntu 24.04 aarch64 from 1 source"
     assert (answer["playbook"], answer["distribution"]) == ("compute-ubuntu.yml", "ubuntu")
     assert answer["variables"] == {
+        "ubuntu_distribution_release": "noble",
+        "ubuntu_distribution_source": f"file://{tmp_path}/",
+    }
+    assert rules.arch_variables("aarch64", "debian", "x86_64") == {
         "package_arch": "aa64",
         "image_debootstrap_flags": "--arch=arm64 --foreign",
         "image_arch": "aarch64",
-        "ubuntu_distribution_release": "noble",
-        "ubuntu_distribution_source": f"file://{tmp_path}/",
     }
     with pytest.raises(BadRequest, match="the archive carries .*; pass arch"):
         rules.verdict(detect.identify_all([str(tmp_path)]))
 
 
-def test_an_ubuntu_image_names_its_arch_for_the_client_package_url():
+def test_an_ubuntu_image_of_another_arch_than_the_controllers_names_it_for_the_client_package_url():
     """
-    The books take the luna2-client deb's arch from image_arch, else the controller's: an
-    aarch64 record of every release the books build names it, an x86_64 record does not.
+    The books take the luna2-client deb's arch from image_arch, else the controller's: a
+    build for another arch than the controller's names it, whichever arch that is, and a
+    build for the controller's own arch does not.
     """
-    controller = {"family": "redhat", "distro": "rocky", "release": "9", "dotrelease": "9.6"}
-    for osrelease in ("22.04", "24.04", "26.04"):
-        arm = rules.placement("ubuntu", osrelease, "aarch64", controller, "x86_64")
-        assert arm["variables"].get("image_arch") == "aarch64", osrelease
-        x86 = rules.placement("ubuntu", osrelease, "x86_64", controller, "x86_64")
-        assert "image_arch" not in x86["variables"], osrelease
+    for arch, machine, named in (("aarch64", "x86_64", "aarch64"), ("x86_64", "aarch64", "x86_64"),
+                                 ("x86_64", "x86_64", None), ("aarch64", "aarch64", None)):
+        assert rules.arch_variables(arch, "debian", machine).get("image_arch") == named, (arch, machine)
 
 
 def test_the_verdict_carries_nothing_the_books_hold_or_derive(tmp_path):
     """
     The console options and the client package URL are the books' own, for every arch and
-    family: the tables the verdicts are built from name neither.
+    family: neither the arch variables nor the verdicts name them.
     """
     held = {"luna_console_kerneloptions", "luna2_client_package"}
-    for arch, rows in rules.ARCHES.items():
-        named = set(rows["variables"]).union(*(set(v) for v in rows["family_variables"].values()))
-        assert not named & held, arch
+    offered = [arch for arch, rows in rules.ARCHES.items() if rows["enabled"]]
+    for family in rules.FAMILIES:
+        for arch in offered:
+            for machine in offered:
+                if arch != machine and family not in rules.FOREIGN:
+                    continue
+                assert not set(rules.arch_variables(arch, family, machine)) & held, (family, arch, machine)
     put(tmp_path, "dists/noble/Release", NOBLE_RELEASE)
     answer = rules.verdict(detect.identify_all([str(tmp_path)], want_arch="arm64"), arch="arm64")
     assert not set(answer["variables"]) & held
