@@ -3283,6 +3283,27 @@ def test_a_deviation_written_as_nothing_switches_the_exporter_off(rig, tmp_path)
         "switching it off for one group took it from another"
 
 
+def test_a_more_specific_scope_switches_an_exporter_back_on_as_it_was(rig, tmp_path):
+    """
+    Off for a group and on for one node of it: `true` is on as it comes, so the node has the
+    exporter back with the baseline's fields, and a mapping changes those and keeps the rest.
+    """
+    from trixd.plugins.prometheus import exporters
+
+    baseline = exporters.factory(_factory_file(tmp_path))
+    rows = {"group:gpu": {"lshw": False},
+            "node:node001": {"lshw": True},
+            "node:node002": {"lshw": {"port": 24208}}}
+
+    back = exporters.for_node("node001", "gpu", baseline, {}, rows)
+    moved = exporters.for_node("node002", "gpu", baseline, {}, rows)
+
+    assert back.get("lshw") == {"port": 14208, "interval": "5m"}, back
+    assert moved.get("lshw") == {"port": 24208, "interval": "5m"}, moved
+    assert "lshw" not in exporters.for_node("node003", "gpu", baseline, {}, rows), \
+        "switching it back on for one node took the group's off from another"
+
+
 def test_a_definition_moves_a_port_everywhere_without_touching_the_file(rig, tmp_path):
     """
     A site that runs an exporter on another port says so once, rather than per group.

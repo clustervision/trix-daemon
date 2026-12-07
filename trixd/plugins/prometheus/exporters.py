@@ -287,14 +287,18 @@ def resolve(baseline: dict, definitions: dict, scopes: list) -> dict:
     resolved = {name: dict(fields or {}) for name, fields in (baseline or {}).items()}
     for name, fields in (definitions or {}).items():
         resolved[name] = {**resolved.get(name, {}), **(fields or {})}
+    off = set()
     for body in scopes:
         for name, deviation in (body or {}).items():
             applied = _applied(resolved.get(name, {}), deviation)
             if applied is None:
-                resolved.pop(name, None)
+                # Its fields stay, so a more specific scope can switch it back on as it was.
+                off.add(name)
             else:
+                off.discard(name)
                 resolved[name] = applied
-    return {name: fields for name, fields in resolved.items() if fields.get("port")}
+    return {name: fields for name, fields in resolved.items()
+            if name not in off and fields.get("port")}
 
 
 def for_node(name: str, group: str, baseline: dict, definitions: dict, rows: dict) -> dict:
