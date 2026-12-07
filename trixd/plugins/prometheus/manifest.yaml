@@ -622,6 +622,8 @@ endpoints:
     response:
       description: The exporter as it now stands
       example: {exporter: lshw, fields: {port: 24208}}
+    errors:
+      400: A field cannot be used, and the answer names it and the value sent, such as a port outside 1 to 65535 or an interval that is not a duration; or the name is a word of the path
 
   - path: exporters/<exporter>
     methods: [DELETE]
@@ -670,6 +672,8 @@ endpoints:
     response:
       description: What this scope now holds
       example: {applied: "group:gpu", exporters: {lshw: false}}
+    errors:
+      400: An exporter is given something other than false, true or fields, or a field that cannot be used; the answer names the exporter, the field and the value sent
 
   - path: exporters/applied/<where>
     methods: [DELETE]

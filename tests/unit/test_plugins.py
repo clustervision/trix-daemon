@@ -3925,6 +3925,64 @@ def test_the_api_refuses_a_shape_the_render_cannot_use(rig, tmp_path, monkeypatc
         backend.set_exporter("node", {"labels": "rack=7"})
 
 
+@pytest.mark.parametrize("port", [70000, 0, -1, True])
+def test_a_port_nothing_can_listen_on_is_refused_and_ignored_in_the_file(rig, tmp_path,
+                                                                        monkeypatch, port):
+    """
+    A port is a number from 1 to 65535, and true is not one although it counts as a number:
+    stored, it is a target nothing answers on. Both routes refuse it, and the file's reader
+    leaves it out and says so in the listing.
+    """
+    from trixd.common.errors import BadRequest
+
+    backend = _prometheus_rig(tmp_path, monkeypatch, {})
+
+    with pytest.raises(BadRequest):
+        backend.set_exporter("lshw", {"port": port})
+    with pytest.raises(BadRequest):
+        backend.set_applied("group:gpu", {"exporters": {"lshw": {"port": port}}})
+
+    backend.config({"exporters_file": _factory_file(tmp_path, {
+        "nodes": {"node": {"port": 14200}, "lshw": {"port": port, "interval": "5m"}}})})
+    factory = backend.list_exporters()["factory"]
+    assert factory["nodes"]["lshw"] == {"interval": "5m"}, factory["nodes"]
+    assert any("lshw" in said and "port" in said for said in factory["ignored"]), factory
+
+
+@pytest.mark.parametrize("deviation", ["yes", 1, ["port", 14208]])
+def test_a_deviation_is_false_true_or_fields(rig, tmp_path, monkeypatch, deviation):
+    """
+    Anything else stored for an exporter reads as on and is warned about for every node on
+    every render, so it is refused where it is sent; null stays, being how one is cleared.
+    """
+    from trixd.common.errors import BadRequest
+
+    backend = _prometheus_rig(tmp_path, monkeypatch, {})
+
+    with pytest.raises(BadRequest, match="lshw"):
+        backend.set_applied("group:gpu", {"exporters": {"lshw": deviation}})
+    held = backend.set_applied("group:gpu", {"exporters": {"lshw": None, "node": True}})
+    assert held["exporters"] == {"lshw": None, "node": True}, held
+
+
+def test_a_refused_field_is_named_with_its_exporter_and_value(rig, tmp_path, monkeypatch):
+    """
+    The refusal is the caller's only account of what was wrong with the body, so it says
+    which exporter, which field and what was sent, on both routes.
+    """
+    from trixd.common.errors import BadRequest
+
+    backend = _prometheus_rig(tmp_path, monkeypatch, {})
+
+    with pytest.raises(BadRequest) as scope:
+        backend.set_applied("group:gpu", {"exporters": {"node": {"interval": "soon"}}})
+    with pytest.raises(BadRequest) as definition:
+        backend.set_exporter("lshw", {"timeout": "later"})
+    assert all(word in str(scope.value) for word in ("node", "interval", "soon")), scope.value
+    assert all(word in str(definition.value) for word in ("lshw", "timeout", "later")), \
+        definition.value
+
+
 def test_two_scope_changes_at_one_version_keep_both_exporters(rig, tmp_path, monkeypatch,
                                                               interleave_once):
     """

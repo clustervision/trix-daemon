@@ -39,6 +39,7 @@ import threading
 import yaml
 
 from trixd.common import logging as trixlog
+from trixd.common.errors import BadRequest
 
 LOGGER = trixlog.get("prometheus")
 
@@ -76,11 +77,13 @@ IGNORED: list = []
 
 def _ignored(what: str, strict: bool) -> None:
     """
-    Say it, and remember it where a reader of the API can find it.
+    Say it, and remember it where a reader of the API can find it; a request is refused
+    with it instead, so the caller reads which exporter, which field and which value.
     """
     LOGGER.error("%s", what)
-    if not strict:
-        IGNORED.append(what)
+    if strict:
+        raise BadRequest(what)
+    IGNORED.append(what)
 
 
 def checked(name: str, fields, where: str, strict: bool = False) -> dict:
@@ -103,16 +106,14 @@ def checked(name: str, fields, where: str, strict: bool = False) -> dict:
     for key, value in fields.items():
         if key == "labels":
             continue
-        if key == "port" and not isinstance(value, int):
-            _ignored(f"{name} in {where}: port {value!r} is not a number", strict)
-            if strict:
-                return None
+        if key == "port" and (isinstance(value, bool) or not isinstance(value, int)
+                              or not 1 <= value <= 65535):
+            _ignored(f"{name} in {where}: port {value!r} is not a number from 1 to 65535",
+                     strict)
             continue
         if key in ("interval", "timeout") and not DURATION.fullmatch(str(value)):
             _ignored(f"{name} in {where}: {key} {value!r} is not a duration such as 30s or 5m",
                      strict)
-            if strict:
-                return None
             continue
         kept[key] = value
     labels = fields.get("labels")
@@ -121,20 +122,16 @@ def checked(name: str, fields, where: str, strict: bool = False) -> dict:
     if not isinstance(labels, dict):
         _ignored(f"the labels of {name} in {where} are "
                  f"{type(labels).__name__}, not a mapping", strict)
-        return None if strict else kept
+        return kept
     carried = {}
     for key, value in labels.items():
         if not LABEL_NAME.fullmatch(str(key)):
             _ignored(f"{name} in {where} carries the label {key!r}, "
                      f"which Prometheus will not accept", strict)
-            if strict:
-                return None
             continue
         if isinstance(value, (dict, list)):
             _ignored(f"the label {key} of {name} in {where} is "
                      f"{type(value).__name__}, which has no string form", strict)
-            if strict:
-                return None
             continue
         # A bare 7 in yaml is an integer and plainly meant as a label; carried as what it reads
         # as, rather than thrown away.

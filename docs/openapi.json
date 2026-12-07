@@ -6040,6 +6040,16 @@
             },
             "description": "What this scope now holds"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An exporter is given something other than false, true or fields, or a field that cannot be used; the answer names the exporter, the field and the value sent"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -6233,6 +6243,16 @@
               }
             },
             "description": "The exporter as it now stands"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A field cannot be used, and the answer names it and the value sent, such as a port outside 1 to 65535 or an interval that is not a duration; or the name is a word of the path"
           },
           "401": {
             "content": {
