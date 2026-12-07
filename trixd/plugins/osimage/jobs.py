@@ -60,6 +60,8 @@ TREE_MOUNTS: str = "tree-mounts"
 # The process group of the book while it runs, in a session of its own; 0 once it ended.
 BOOK_GROUP: str = "book-group"
 INVENTORY: str = "inventory"
+# Links to the collections an installed package supplies and ansible's own search path lacks.
+COLLECTIONS: str = "collections"
 
 TERMINAL: tuple = ("done", "failed", "cancelled")
 TRANSITIONS: dict = {"prepared": ("running", "cancelled"),

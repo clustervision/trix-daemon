@@ -189,11 +189,12 @@ def playbook_argv(request: dict, verdict: dict, settings: dict) -> list:
 GALAXY_ROLES: tuple = ("~/.ansible/roles", "/usr/share/ansible/roles", "/etc/ansible/roles")
 
 
-def playbook_env(settings: dict, inventory: str) -> dict:
+def playbook_env(settings: dict, inventory: str, collections: str = "") -> dict:
     """
     What the book's process is told beyond the environment the build started with: the lchroot connection
     and where its plugin is, the books' roles then the installer's Galaxy roles, the
-    collections where the settings say, else on ansible's own search path, and the inventory.
+    collections where the settings say, else where the preconditions found them, else on
+    ansible's own search path, and the inventory.
     """
     books = settings["books"]
     env = {"LUNA_IMAGE_CONNECTION": "lchroot",
@@ -203,8 +204,8 @@ def playbook_env(settings: dict, inventory: str) -> dict:
            "ANSIBLE_HOST_KEY_CHECKING": "False",
            "ANSIBLE_INVENTORY": inventory,
            "PYTHONUNBUFFERED": "1"}
-    if settings["collections"]:
-        env["ANSIBLE_COLLECTIONS_PATH"] = settings["collections"]
+    if settings["collections"] or collections:
+        env["ANSIBLE_COLLECTIONS_PATH"] = settings["collections"] or collections
     return env
 
 
@@ -248,10 +249,35 @@ def inventory_sources(books: str, hosts: str) -> str:
     raise Failed(f"no inventory line in {books}/ansible.cfg")
 
 
-def absent_collections(settings: dict, wanted: tuple) -> list:
+def link_packaged(home: str, name: str) -> bool:
+    """
+    Make a collection that an installed package supplies visible under home, as a link to
+    where the package put it, so nothing is copied. The package database says where, from
+    the one file that marks a collection, so no path and no Python version is named here.
+    Answers whether a package supplies it.
+    """
+    namespace, collection = name.split(".")
+    marker = f"/ansible_collections/{namespace}/{collection}/MANIFEST.json"
+    try:
+        packaged = shell.run(["rpm", "-qa", "--filesbypkg"], timeout=PROBE_TIMEOUT)
+    except BackendFailure:
+        return False
+    for line in packaged.out.splitlines():
+        if line.endswith(marker):
+            where = os.path.join(home, "ansible_collections", namespace)
+            os.makedirs(where, exist_ok=True)
+            os.symlink(line.split(None, 1)[1][:-len("/MANIFEST.json")], os.path.join(where, collection))
+            return True
+    return False
+
+
+def absent_collections(settings: dict, wanted: tuple, home: str) -> tuple:
     """
     The collections wanted that ansible does not find on its own search path, as its
-    ansible-galaxy lists them: a document of the paths, each naming its collections.
+    ansible-galaxy lists them: a document of the paths, each naming its collections. One
+    that an installed package supplies is linked under home, and the search path the build
+    then needs is ansible's own directories and home. Answers what is still missing and
+    that search path, empty when the build needs none.
     """
     galaxy = toolchain(settings, "ansible-galaxy")
     argv = [galaxy, "collection", "list", "--format", "json"]
@@ -267,16 +293,22 @@ def absent_collections(settings: dict, wanted: tuple) -> list:
         raise Failed(f"{galaxy} did not list the collections: "
                      f"{listed.err or listed.out or 'it said nothing'}")
     present = {name for found in paths.values() for name in found}
-    return [name for name in wanted if name not in present]
+    missing = [name for name in wanted if name not in present]
+    linked = [name for name in missing if link_packaged(home, name)]
+    if not linked:
+        return missing, ""
+    search = ":".join([*(os.path.dirname(path) for path in paths), home])
+    return [name for name in missing if name not in linked], search
 
 
-def preconditions(settings: dict, family: str) -> None:
+def preconditions(settings: dict, family: str, home: str) -> str:
     """
     What the book will need, checked before any source is read, so a build does not
     fail an hour in: the books, the collections and Galaxy roles of the family's
     playbook, the tools that keep the build out of a hand chroot, and the ansible-playbook
     under the interpreter. A record whose distribution no family takes needs no
-    collection or role: the rules refuse it once the sources are read.
+    collection or role: the rules refuse it once the sources are read. Answers the
+    collections path the build has to be given, or nothing when ansible finds them itself.
     """
     absent = checkout.missing(settings["repo"])
     if absent:
@@ -284,11 +316,14 @@ def preconditions(settings: dict, family: str) -> None:
     needs = rules.FAMILIES.get(family, {})
     wanted = needs.get("collections", ())
     collections = settings["collections"]
+    search = ""
     if collections:
         missing = [name for name in wanted if not os.path.isdir(
             os.path.join(collections, "ansible_collections", *name.split(".")))]
+    elif wanted:
+        missing, search = absent_collections(settings, wanted, home)
     else:
-        missing = absent_collections(settings, wanted) if wanted else []
+        missing = []
     if missing:
         where = f"at {collections}" if collections else "on ansible's search path"
         raise Failed(f"the collections are not {where}: {', '.join(missing)} missing")
@@ -307,6 +342,7 @@ def preconditions(settings: dict, family: str) -> None:
     except BackendFailure as error:
         raise Failed(f"{error}: the trixd role installs TrinityX's ansible under "
                      f"{settings['python']}") from None
+    return search
 
 
 def controller_release() -> dict:
@@ -410,7 +446,8 @@ class Build:
             checkout.ensure(settings["repo"], settings["repo_url"], self.say)
         except ServiceUnavailable as error:
             raise Failed(error.message) from None
-        preconditions(settings, rules.family_of(request["distribution"]))
+        collections = preconditions(settings, rules.family_of(request["distribution"]),
+                                    os.path.join(self.jobdir, jobs.COLLECTIONS))
         if os.path.isdir(tree):
             # The books write into the tree and a leftover mount there is a door onto
             # the host; Luna's remove unmounts lazily below the tree before removing it.
@@ -430,7 +467,7 @@ class Build:
         hosts = write_inventory(self.jobdir, self._answers(settings), controller_name(settings["books"]))
         argv = playbook_argv(request, verdict, settings)
         env = dict(os.environ)
-        env.update(playbook_env(settings, inventory_sources(settings["books"], hosts)))
+        env.update(playbook_env(settings, inventory_sources(settings["books"], hosts), collections))
         env.update(luna_config.exempt_from_proxy(env))
         if self.cancelled:
             # The stop arrived during the preparation: the book is not started.
