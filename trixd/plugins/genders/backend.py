@@ -20,10 +20,10 @@
 """
 The genders file, from the same node list the slurm blocks are built from.
 
-Luna's own config hooks write this file too, so what is written here has to be what they
-write, down to the byte: the markers, the blank line the block opens with and the
-administrator's own text around it. tests/unit/golden/ holds the file their generator
-produces for the cases in tests/unit/golden_cases.py and the suite holds this against it.
+What is written here has to be what libgenders accepts, in the block the file's other
+writer finds: the markers, the blank line the block opens with and the administrator's own
+text around it. tests/unit/golden/ holds the whole file for the cases in
+tests/unit/golden_cases.py, as a baseline, and the suite holds this against it.
 """
 
 __author__      = "Sumit Sharma"

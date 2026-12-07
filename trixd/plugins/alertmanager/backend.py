@@ -161,7 +161,8 @@ class Backend:
         ends = _ends_at(body, starts)
         answer = self._call("POST", "/silences", {
             "matchers": matchers, "startsAt": _stamp(starts), "endsAt": _stamp(ends),
-            "createdBy": caller.name, "comment": comment})
+            "createdBy": caller.name, "comment": comment},
+            refusal="Alertmanager does not take this silence")
         identifier = str((answer.json() or {}).get("silenceID") or "")
         LOGGER.info("%s silenced %s until %s: %s", caller.name,
                     _selection(matchers), _stamp(ends), comment)
@@ -257,7 +258,8 @@ class Backend:
             raise BackendFailure(f"the Alertmanager credential at {path} is empty")
         return (os.path.splitext(os.path.basename(path))[0], password, path)
 
-    def _call(self, method: str, path: str, body: dict = None, missing: str = ""):
+    def _call(self, method: str, path: str, body: dict = None, missing: str = "",
+              refusal: str = ""):
         """
         One request to Alertmanager. Its certificate is verified against the system trust
         store, which is where the cluster CA is installed; the first call is also the probe
@@ -298,6 +300,8 @@ class Backend:
             break
         if missing and answer.status_code == 404:
             raise NotFound(missing)
+        if refusal and answer.status_code == 400:
+            raise BadRequest(f"{refusal}: {answer.text.strip()[:200]}")
         if answer.status_code == 401:
             raise BackendFailure(f"Alertmanager at {url} refused the account {account}, "
                                  f"whose password was read from {secret}")

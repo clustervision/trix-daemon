@@ -91,6 +91,7 @@ lowest role it admits.
 | slurm | slurm's node and partition configuration, computed from the node list |
 | genders | the genders file, computed from the node list |
 | osimage | building an OS image tree for `luna osimage create`, as a child process of the daemon, with the progress told to Luna's status stream and the pack then asked of Luna |
+| alertmanager | silencing alerts before a node is worked on, the alerts a silence quietens, and whether the two Alertmanagers of a pair have found each other |
 
 **A booting node never depends on trixd.** Nothing this daemon serves sits on the boot
 path: outputs are redone when something changes, never when a node boots.
@@ -152,7 +153,7 @@ render once, start the background timers, and only then open the listeners.
 | `trixd/db/` | Engine, models and the Alembic migrations. |
 | `trixd/api/v1/` | The daemon's own routes: auth, identity, system, and `docs.py`, the docs page and the document it shows. |
 | `trixd/static/` | What the docs page loads: the TrinityX look, logo and icon, and Swagger UI 5.32.15, so it works without internet. |
-| `trixd/plugins/` | The plugins that ship: luna (the route to Luna), directory, prometheus, services, slurm, genders, osimage. |
+| `trixd/plugins/` | The plugins that ship: luna (the route to Luna), directory, prometheus, services, slurm, genders, osimage, alertmanager. |
 | `trixd/utils/` | Helpers with no daemon state: the shell runner, file writes, declarations. |
 | `tests/` | `unit/` for pytest, `e2e/` against a running daemon, `perf/` for timing at scale. |
 | `docs/writing-a-plugin.md` | How to write a plugin. |
@@ -293,7 +294,7 @@ to every caller.
 Plugins load from two places: `[PLUGINS] DIRECTORY`, the shipped ones inside the
 package, and `CUSTOM_DIRECTORY` (`/trinity/local/trixd/custom_plugins`), the custom ones, which an
 upgrade leaves alone and which cannot take a shipped plugin's name. A restart loads only
-what `ENABLED` lists, by default all six. An `ENABLED` that names nothing at all is the
+what `ENABLED` lists, by default the shipped ones. An `ENABLED` that names nothing at all is the
 exception: it loads every plugin found rather than none, which is what an installed site
 already runs on, so the count it enabled is logged at startup.
 
@@ -523,7 +524,12 @@ python -m pytest
 | Published API | `tests/unit/test_docs.py` | `docs/openapi.json` against the code, and the docs page offline and in the TrinityX look |
 | Dependencies | `tests/unit/test_declared_requirements.py` | `requirements.txt` against what the shipped code imports |
 | Repository | `tests/unit/test_repository.py` | plain ASCII and the licence header in every file, the version, a real wheel build |
-| Generated files | `tests/unit/test_golden_files.py` | the whole slurm and genders files against what the packaged generators write for the same nodes |
+| Manifest | `tests/unit/test_manifest_fields.py`, `test_whole_value_checks.py` | every field a manifest may carry doing something or being refused, and a rule written from `^` to `$` applied to the whole value |
+| Plugin reload | `tests/unit/test_plugin_watch.py` | `[PLUGINS] AUTO_RELOAD`: a changed custom plugin loaded again without a restart, and nothing else |
+| Luna behind a proxy | `tests/unit/test_luna_proxy.py` | trixd's own calls to Luna never carried by a proxy the environment names |
+| File init | `tests/unit/test_files_init.py` | what gives the slurm files and the genders file their first managed block |
+| osimage | `tests/unit/test_osimage_checkout.py`, `test_osimage_detect.py`, `test_osimage_plugin.py`, `test_osimage_push.py`, `test_osimage_runner.py`, `test_osimage_supervisor.py` | the image build with every command stubbed: where the books come from, the source detector, the routes, what a build tells Luna, the runner and the supervisor pass |
+| Generated files | `tests/unit/test_golden_files.py` | the whole slurm and genders files against the baseline cases, which slurmctld and libgenders accept |
 
 Each test builds its own daemon in a temporary directory, so nothing outside the
 checkout is read or written, and the suite runs on Windows as well as Linux.

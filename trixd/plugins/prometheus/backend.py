@@ -1286,9 +1286,12 @@ class Backend:
             raise BadRequest("exporters must be a mapping of exporter name to false, true, "
                              "or the fields to change")
         for name, deviation in sent.items():
-            if isinstance(deviation, dict) and exporters.checked(
-                    name, deviation, "the request", strict=True) is None:
-                raise BadRequest(f"the deviation for {name} is not a mapping of fields")
+            if isinstance(deviation, dict):
+                exporters.checked(name, deviation, "the request", strict=True)
+            elif deviation is not None and not isinstance(deviation, bool):
+                # Stored, it reads as on and is warned about per node on every render.
+                raise BadRequest(f"the deviation for {name} is {deviation!r}, which is not "
+                                 f"false, true or the fields to change")
         return {"applied": where, "exporters": self._state(exporters.SCOPE, where, sent)}
 
     def remove_applied(self, where: str) -> dict:

@@ -39,6 +39,7 @@ import threading
 import yaml
 
 from trixd.common import logging as trixlog
+from trixd.common.errors import BadRequest
 
 LOGGER = trixlog.get("prometheus")
 
@@ -76,11 +77,13 @@ IGNORED: list = []
 
 def _ignored(what: str, strict: bool) -> None:
     """
-    Say it, and remember it where a reader of the API can find it.
+    Say it, and remember it where a reader of the API can find it; a request is refused
+    with it instead, so the caller reads which exporter, which field and which value.
     """
     LOGGER.error("%s", what)
-    if not strict:
-        IGNORED.append(what)
+    if strict:
+        raise BadRequest(what)
+    IGNORED.append(what)
 
 
 def checked(name: str, fields, where: str, strict: bool = False) -> dict:
@@ -103,16 +106,14 @@ def checked(name: str, fields, where: str, strict: bool = False) -> dict:
     for key, value in fields.items():
         if key == "labels":
             continue
-        if key == "port" and not isinstance(value, int):
-            _ignored(f"{name} in {where}: port {value!r} is not a number", strict)
-            if strict:
-                return None
+        if key == "port" and (isinstance(value, bool) or not isinstance(value, int)
+                              or not 1 <= value <= 65535):
+            _ignored(f"{name} in {where}: port {value!r} is not a number from 1 to 65535",
+                     strict)
             continue
         if key in ("interval", "timeout") and not DURATION.fullmatch(str(value)):
             _ignored(f"{name} in {where}: {key} {value!r} is not a duration such as 30s or 5m",
                      strict)
-            if strict:
-                return None
             continue
         kept[key] = value
     labels = fields.get("labels")
@@ -121,20 +122,16 @@ def checked(name: str, fields, where: str, strict: bool = False) -> dict:
     if not isinstance(labels, dict):
         _ignored(f"the labels of {name} in {where} are "
                  f"{type(labels).__name__}, not a mapping", strict)
-        return None if strict else kept
+        return kept
     carried = {}
     for key, value in labels.items():
         if not LABEL_NAME.fullmatch(str(key)):
             _ignored(f"{name} in {where} carries the label {key!r}, "
                      f"which Prometheus will not accept", strict)
-            if strict:
-                return None
             continue
         if isinstance(value, (dict, list)):
             _ignored(f"the label {key} of {name} in {where} is "
                      f"{type(value).__name__}, which has no string form", strict)
-            if strict:
-                return None
             continue
         # A bare 7 in yaml is an integer and plainly meant as a label; carried as what it reads
         # as, rather than thrown away.
@@ -276,39 +273,54 @@ def _applied(base: dict, deviation) -> dict:
     return merged
 
 
-def resolve(baseline: dict, definitions: dict, scopes: list) -> dict:
+def resolve(baseline: dict, definitions: dict, scopes: list, new=()) -> dict:
     """
     What is scraped somewhere: the baseline, what the site has defined on top, then each scope
     in turn from the least specific to the most.
 
-    A scope may name an exporter the baseline has never heard of, which defines it rather than
-    failing - that is how a site adds its own.
+    A definition changes an exporter this baseline has and adds the ones named in `new`; any
+    other stays off this ladder until a scope names it, which then starts from the definition.
+    A scope may name an exporter nothing has heard of, which defines it rather than failing -
+    that is how a site adds its own.
     """
+    definitions = definitions or {}
     resolved = {name: dict(fields or {}) for name, fields in (baseline or {}).items()}
-    for name, fields in (definitions or {}).items():
-        resolved[name] = {**resolved.get(name, {}), **(fields or {})}
+    for name, fields in definitions.items():
+        if name in resolved or name in new:
+            resolved[name] = {**resolved.get(name, {}), **(fields or {})}
+    off = set()
     for body in scopes:
         for name, deviation in (body or {}).items():
-            applied = _applied(resolved.get(name, {}), deviation)
+            base = resolved[name] if name in resolved else definitions.get(name) or {}
+            applied = _applied(base, deviation)
             if applied is None:
-                resolved.pop(name, None)
+                # Its fields stay, so a more specific scope can switch it back on as it was.
+                off.add(name)
             else:
+                off.discard(name)
                 resolved[name] = applied
-    return {name: fields for name, fields in resolved.items() if fields.get("port")}
+    return {name: fields for name, fields in resolved.items()
+            if name not in off and fields.get("port")}
 
 
 def for_node(name: str, group: str, baseline: dict, definitions: dict, rows: dict) -> dict:
     """
     One node: the cluster, then its group, then the node itself.
+
+    An exporter the site defined from nothing is the nodes'. One only the controllers baseline
+    has is not: changing a field of it must not start scraping it on every node.
     """
+    controllers = baseline.get(CONTROLLERS) or {}
     return resolve(baseline.get(NODES) or {}, definitions,
                    [rows.get(CLUSTER), rows.get(GROUP.format(group)) if group else None,
-                    rows.get(NODE.format(name))])
+                    rows.get(NODE.format(name))],
+                   new=[one for one in definitions or {} if one not in controllers])
 
 
 def for_controller(hostname: str, baseline: dict, definitions: dict, rows: dict) -> dict:
     """
-    One controller: every controller, then this one by its own name.
+    One controller: every controller, then this one by its own name. A definition adds
+    nothing here by itself: a controller takes a new exporter where one of its scopes says so.
     """
     return resolve(baseline.get(CONTROLLERS) or {}, definitions,
                    [rows.get(EVERY_CONTROLLER), rows.get(hostname)])

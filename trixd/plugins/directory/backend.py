@@ -81,6 +81,9 @@ def _apart(body: dict, mapping: dict) -> tuple:
     password = sent.pop("password", None)
     if password == "":
         raise BadRequest("password must not be empty")
+    if password and "\n" in password:
+        # obol reads one line: a break would set no password, or the part before it.
+        raise BadRequest("password must not contain a line break")
     argv = _flags(sent, mapping)
     if password:
         argv.append("--prompt-password")

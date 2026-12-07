@@ -2149,7 +2149,7 @@
                 }
               }
             },
-            "description": "No matcher was given, one names no label or value, or the time it would end could not be used"
+            "description": "No matcher was given, one names no label or value, the time it would end could not be used, or Alertmanager refuses the matchers, in which case the answer carries its own words"
           },
           "401": {
             "content": {
@@ -6040,6 +6040,16 @@
             },
             "description": "What this scope now holds"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An exporter is given something other than false, true or fields, or a field that cannot be used; the answer names the exporter, the field and the value sent"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -6182,7 +6192,7 @@
         "x-trixd-minimum": "manager"
       },
       "patch": {
-        "description": "Changes an exporter everywhere it applies, which is how a site that runs one on another\nport says so once rather than per group. An exporter the baseline has never heard of is\ndefined by this call.\n\n**Access:** manager or above: manager and rootus",
+        "description": "Changes an exporter everywhere it applies, which is how a site that runs one on another\nport says so once rather than per group. An exporter the baseline has never heard of is\ndefined by this call, and is then scraped on the nodes; a controller takes it only where\n`controllers` or its own hostname names it under `exporters/applied`.\n\n**Access:** manager or above: manager and rootus",
         "operationId": "prometheus_set_exporter_patch_api_v1_prometheus_exporters__exporter__patch",
         "parameters": [
           {
@@ -6233,6 +6243,16 @@
               }
             },
             "description": "The exporter as it now stands"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A field cannot be used, and the answer names it and the value sent, such as a port outside 1 to 65535 or an interval that is not a duration; or the name is a word of the path"
           },
           "401": {
             "content": {
@@ -6817,7 +6837,7 @@
         "operationId": "prometheus_import_hw_rules_patch_api_v1_prometheus_hw_rules__node__patch",
         "parameters": [
           {
-            "description": "The node the token is for: its short name or full hostname",
+            "description": "The node the token is for, by the name Luna holds; a name without a dot also by its full hostname",
             "examples": {
               "example": {
                 "value": "node001"
@@ -6827,7 +6847,7 @@
             "name": "node",
             "required": true,
             "schema": {
-              "description": "The node the token is for: its short name or full hostname",
+              "description": "The node the token is for, by the name Luna holds; a name without a dot also by its full hostname",
               "title": "Node",
               "type": "string"
             }

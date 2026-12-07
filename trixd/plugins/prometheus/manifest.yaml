@@ -356,7 +356,7 @@ endpoints:
       sent, are set on every rule. Prometheus is reloaded only when the file changed, so a
       thousand nodes booting at once cost a handful of reloads.
     params:
-      node: {description: "The node the token is for: its short name or full hostname", example: node001}
+      node: {description: "The node the token is for, by the name Luna holds; a name without a dot also by its full hostname", example: node001}
     request_example: {force: false}
     response:
       description: What was written, and whether anything changed
@@ -614,13 +614,16 @@ endpoints:
     description: |
       Changes an exporter everywhere it applies, which is how a site that runs one on another
       port says so once rather than per group. An exporter the baseline has never heard of is
-      defined by this call.
+      defined by this call, and is then scraped on the nodes; a controller takes it only where
+      `controllers` or its own hostname names it under `exporters/applied`.
     params:
       exporter: {description: "The exporter's name", example: lshw}
     request_example: {port: 24208}
     response:
       description: The exporter as it now stands
       example: {exporter: lshw, fields: {port: 24208}}
+    errors:
+      400: A field cannot be used, and the answer names it and the value sent, such as a port outside 1 to 65535 or an interval that is not a duration; or the name is a word of the path
 
   - path: exporters/<exporter>
     methods: [DELETE]
@@ -669,6 +672,8 @@ endpoints:
     response:
       description: What this scope now holds
       example: {applied: "group:gpu", exporters: {lshw: false}}
+    errors:
+      400: An exporter is given something other than false, true or fields, or a field that cannot be used; the answer names the exporter, the field and the value sent
 
   - path: exporters/applied/<where>
     methods: [DELETE]

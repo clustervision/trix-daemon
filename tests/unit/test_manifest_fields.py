@@ -419,6 +419,12 @@ class Replicating:
         """
         return {}
 
+    async def waits(self, node: str) -> dict:
+        """
+        Awaited by the route here, and only called by the peer.
+        """
+        return {}
+
 
 @pytest.mark.parametrize("handler, schema, replicate, needs", [
     ("sound", "", True, ""),
@@ -450,6 +456,24 @@ def test_a_replicating_handler_asks_only_for_what_the_peer_hands_over(handler, s
     assert len(problems) == 1, problems
     assert f"{handler} needs {needs}" in problems[0], problems
     assert "other controller" in problems[0], problems
+
+
+@pytest.mark.parametrize("replicate", [True, False])
+def test_an_async_handler_may_not_replicate(replicate):
+    """
+    The other controller calls the handler and awaits nothing, so an async one would do no
+    work there while its answer read as applied. Refused at load; on a route that does not
+    replicate it is awaited and fine.
+    """
+    manifest = manifests.parse(_document(
+        {"path": "things/<node>", "methods": ["PATCH"], "minimum": "manager",
+         "handler": "waits", "replicate": replicate}))
+    problems = binder.endpoint_problems(manifest, Replicating(), manifest.endpoints[0])
+    if not replicate:
+        assert problems == [], problems
+        return
+    assert len(problems) == 1, problems
+    assert "waits is async" in problems[0] and "other controller" in problems[0], problems
 
 
 def test_a_plugin_named_outside_the_published_pattern_loads_and_is_told(rig):

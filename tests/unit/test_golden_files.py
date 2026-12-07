@@ -28,8 +28,9 @@ writers overwriting each other, on files on shared storage that slurm is reconfi
 
 So the comparison here is the whole file, not the block: the markers, the administrator's
 own lines outside it and the newline at the end of the file are all part of what the other
-writers produce. tests/unit/golden/ holds what they produced, written by
-tools/build_goldens.py on a controller that has them; tests/unit/golden_cases.py holds what
+writers produce. tests/unit/golden/ holds the baseline: what they produced, written by
+tools/build_goldens.py on a controller that has them, and for names starting with a digit
+a case written by hand to what slurmctld accepts; tests/unit/golden_cases.py holds what
 this daemon has to produce for the same input.
 """
 
@@ -173,9 +174,22 @@ def test_the_fold_answers_what_the_generators_answer(names, folded):
         f"{folded} is not the nodes it was folded from"
 
 
+@pytest.mark.parametrize("names,folded", TABLE.DIGIT_FIRST,
+                         ids=[folded for _names, folded in TABLE.DIGIT_FIRST])
+def test_a_name_starting_with_a_digit_keeps_its_digits_in_the_fold(names, folded):
+    """
+    slurmctld refuses a partition whose nodeset names a node it does not hold, so the fold
+    has to expand to the nodes it was folded from, leading digits and all. Each row is
+    written by hand; a name that does not start with a digit folds as it always did.
+    """
+    assert sorted(hostlist.expand_hostlist(folded)) == sorted(names), \
+        f"{folded} is not the nodes it is meant to name"
+    assert fold_nodeset(names) == folded, f"{names} folds as {fold_nodeset(names)!r}"
+
+
 def _golden(case: dict, kind: str) -> str:
     """
-    The file the generators left for this case.
+    The golden file of this case.
     """
     with open(TABLE.golden(case, kind), encoding="utf-8") as handle:
         return handle.read()

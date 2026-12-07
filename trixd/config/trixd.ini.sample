@@ -142,7 +142,7 @@ COMMAND = /usr/bin/systemctl
 [PLUGINS]
 DIRECTORY = /trinity/local/trixd/daemon/plugins
 CUSTOM_DIRECTORY = /trinity/local/trixd/custom_plugins
-ENABLED = luna, directory, prometheus, services, slurm, genders, osimage
+ENABLED = luna, directory, prometheus, services, slurm, genders, osimage, alertmanager
 AUTO_RELOAD = no
 ; DIRECTORY holds the shipped plugins and is replaced on upgrade; custom plugins go in
 ; CUSTOM_DIRECTORY, which is not, and cannot take a shipped plugin's name. A restart loads

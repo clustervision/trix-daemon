@@ -469,6 +469,16 @@ def _close_backend(name: str, backend) -> None:
         LOGGER.error("plugin %s: close() of the backend let go of failed: %s", name, error)
 
 
+def close_all() -> None:
+    """
+    Tell every loaded backend the daemon is stopping, so a socket one holds is closed by
+    the plugin's own close() and not cut when the listeners go.
+    """
+    for entry in list(registry().plugins.values()):
+        if entry.state == PLUGIN_STATE_LOADED:
+            _close_backend(entry.name, entry.backend)
+
+
 @_serialised
 def unload(app: FastAPI, name: str) -> LoadedPlugin:
     """

@@ -87,6 +87,59 @@ def _read(name: str) -> bytes:
         return handle.read()
 
 
+def _shipped_plugins() -> set:
+    """
+    The plugins in the tree: every directory under trixd/plugins that carries a manifest.
+    """
+    return {os.path.basename(os.path.dirname(path)) for path in
+            glob.glob(os.path.join(ROOT, "trixd", "plugins", "*", "manifest.yaml"))}
+
+
+def _readme_section(title: str) -> str:
+    """
+    One section of the README, from its heading to the next of the same level.
+    """
+    text = _read("README.md").decode("utf-8")
+    start = text.index(f"\n## {title}\n")
+    end = text.find("\n## ", start + 1)
+    return text[start:end if end != -1 else len(text)]
+
+
+def test_the_readme_and_the_sample_name_every_shipped_plugin():
+    """
+    Three lists that have to learn about a new plugin and have each missed one: the
+    README's plugin table, its layout row, and the sample's ENABLED. Read from the tree.
+    """
+    shipped = _shipped_plugins()
+    assert len(shipped) >= 8, shipped
+
+    table = set(re.findall(r"^\| ([a-z0-9-]+) \|", _readme_section("Plugins that ship"), re.M))
+    row = [line for line in _read("README.md").decode("utf-8").splitlines()
+           if line.startswith("| `trixd/plugins/` |")]
+    assert len(row) == 1, row
+    listed = set(re.findall(r"[a-z0-9-]+", row[0].split("The plugins that ship:")[1]))
+    sample = _read("trixd/config/trixd.ini.sample").decode("utf-8")
+    enabled = re.search(r"^ENABLED = (.*)$", sample.split("[PLUGINS]")[1], re.M).group(1)
+    named = {name.strip() for name in enabled.split(",")}
+
+    wrong = {"README, Plugins that ship": sorted(table ^ shipped),
+             "README, the trixd/plugins/ row": sorted(shipped - listed),
+             "trixd.ini.sample, [PLUGINS] ENABLED": sorted(named ^ shipped)}
+    assert not any(wrong.values()), wrong
+
+
+def test_the_readme_tests_table_names_every_unit_test_file():
+    """
+    The table says where each kind of test lives, and a file added without a row is a
+    kind of test nobody is told about. Read from the tree, both ways.
+    """
+    files = {os.path.basename(path) for path in
+             glob.glob(os.path.join(ROOT, "tests", "unit", "test_*.py"))}
+    assert len(files) >= 25, files
+    named = set(re.findall(r"\btest_[a-z_]+\.py\b", _readme_section("Tests")))
+    assert named == files, f"README, Tests: {sorted(named ^ files)}"
+
+
 def test_every_tracked_file_is_plain_ascii():
     """
     No typographic dashes, quotes, ellipses or arrows anywhere: they read differently

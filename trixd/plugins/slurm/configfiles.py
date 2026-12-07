@@ -23,11 +23,11 @@ presets the `Defaults` block of each file carries. The block itself - the marker
 outside it, the write in place - is trixd/utils/blocks.py, which the genders file is written
 through as well.
 
-Luna's own config hooks and the OOD slurm app write these same files, so what is written
-here has to be what they write, down to the byte: their markers, their blank lines, their
-fold, and the administrator's own text around the block returned as it was found.
-tests/unit/golden/ holds what they produce for the cases in tests/unit/golden_cases.py and
-the suite holds this against it.
+What is written here has to be what slurmctld accepts, in the block the files' other
+writers find: the same markers and blank lines, a fold that names exactly the nodes, and
+the administrator's own text around the block returned as it was found. tests/unit/golden/
+holds the whole files for the cases in tests/unit/golden_cases.py, as a baseline, and the
+suite holds this against it.
 """
 
 __author__      = "Antoine Schonewille"

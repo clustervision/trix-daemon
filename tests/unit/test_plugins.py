@@ -2364,6 +2364,43 @@ def test_a_backend_whose_close_is_async_is_refused_by_the_load_and_the_check(rig
     assert any("async" in problem for problem in check(path)), "the check passed it"
 
 
+def test_a_stop_tells_every_loaded_backend_before_the_listeners_wait(rig, tmp_path):
+    """
+    A restart is a SIGTERM, and hypercorn then only waits for what is open and cuts it:
+    the backend is told first, from a worker thread as on an unload, so its sockets are
+    closed by the plugin. Hypercorn is stood in for, and awaits the trigger it is handed.
+    """
+    import asyncio
+    import signal
+
+    from trixd import server
+    from trixd.core.plugins import loader
+
+    _talker(tmp_path, TALKER + (
+        '\n    def close(self):\n        """Remember being told, and on which thread."""\n'
+        '        import threading\n'
+        '        self.told = getattr(self, "told", []) + [threading.current_thread().name]\n'))
+    backend = loader.load(rig, "talker").backend
+    seen = {}
+
+    async def instead_of_hypercorn(application, hypercorn_config, shutdown_trigger=None):
+        """
+        Serve nothing; ask the process to stop, and stop when the trigger says so.
+        """
+        if shutdown_trigger is None:
+            return
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(shutdown_trigger(), 5)
+        seen["told_by_then"] = list(getattr(backend, "told", []))
+
+    asyncio.run(server._run(instead_of_hypercorn, rig, object()))
+
+    told = getattr(backend, "told", [])
+    assert len(told) == 1, f"the backend was told {len(told)} time(s) at a stop"
+    assert told[0] != "MainThread", "close() was called on the event loop's own thread"
+    assert seen["told_by_then"] == told, "hypercorn began its stop before the backend was told"
+
+
 def test_a_swap_and_an_unload_each_tell_the_dropped_backend_once(rig, tmp_path):
     """
     A socket the old backend was handed is not a route, so taking the routes away does not
@@ -3283,6 +3320,27 @@ def test_a_deviation_written_as_nothing_switches_the_exporter_off(rig, tmp_path)
         "switching it off for one group took it from another"
 
 
+def test_a_more_specific_scope_switches_an_exporter_back_on_as_it_was(rig, tmp_path):
+    """
+    Off for a group and on for one node of it: `true` is on as it comes, so the node has the
+    exporter back with the baseline's fields, and a mapping changes those and keeps the rest.
+    """
+    from trixd.plugins.prometheus import exporters
+
+    baseline = exporters.factory(_factory_file(tmp_path))
+    rows = {"group:gpu": {"lshw": False},
+            "node:node001": {"lshw": True},
+            "node:node002": {"lshw": {"port": 24208}}}
+
+    back = exporters.for_node("node001", "gpu", baseline, {}, rows)
+    moved = exporters.for_node("node002", "gpu", baseline, {}, rows)
+
+    assert back.get("lshw") == {"port": 14208, "interval": "5m"}, back
+    assert moved.get("lshw") == {"port": 24208, "interval": "5m"}, moved
+    assert "lshw" not in exporters.for_node("node003", "gpu", baseline, {}, rows), \
+        "switching it back on for one node took the group's off from another"
+
+
 def test_a_definition_moves_a_port_everywhere_without_touching_the_file(rig, tmp_path):
     """
     A site that runs an exporter on another port says so once, rather than per group.
@@ -3294,6 +3352,35 @@ def test_a_definition_moves_a_port_everywhere_without_touching_the_file(rig, tmp
     resolved = exporters.for_node("node001", "compute", baseline, {"node": {"port": 24200}}, {})
 
     assert resolved["node"]["port"] == 24200
+
+
+def test_a_definition_stays_on_the_ladder_the_exporter_is_on(rig, tmp_path):
+    """
+    A definition changes an exporter where the baseline has it and nowhere else, so moving
+    the port of a nodes' exporter does not start scraping it on every controller, nor the
+    other way round. One defined from nothing is the nodes', until a controller scope names it.
+    """
+    from trixd.plugins.prometheus import exporters
+
+    baseline = exporters.factory(_factory_file(tmp_path))
+    defined = {"qaexp": {"port": 9500, "interval": "1m"}, "lshw": {"port": 24208},
+               "ha": {"port": 24205}}
+
+    node = exporters.for_node("node001", "compute", baseline, defined, {})
+    controller = exporters.for_controller("ctrl1.cluster", baseline, defined, {})
+
+    assert node["qaexp"] == {"port": 9500, "interval": "1m"}, node
+    assert node["lshw"] == {"port": 24208, "interval": "5m"}, node
+    assert controller["ha"] == {"port": 24205}, controller
+    assert "qaexp" not in controller and "lshw" not in controller, \
+        f"a definition put a nodes' exporter on a controller: {sorted(controller)}"
+    assert "ha" not in node, f"a definition put a controllers' exporter on a node: {sorted(node)}"
+
+    rows = {"controllers": {"qaexp": True}, "ctrl2.cluster": {"qaexp": {"interval": "5m"}}}
+    one = exporters.for_controller("ctrl1.cluster", baseline, defined, rows)
+    two = exporters.for_controller("ctrl2.cluster", baseline, defined, rows)
+    assert one.get("qaexp") == {"port": 9500, "interval": "1m"}, one
+    assert two.get("qaexp") == {"port": 9500, "interval": "5m"}, two
 
 
 def test_a_controller_resolves_on_its_own_ladder_and_not_the_nodes(rig, tmp_path):
@@ -3873,6 +3960,64 @@ def test_the_api_refuses_a_shape_the_render_cannot_use(rig, tmp_path, monkeypatc
         backend.set_applied("cluster", {"exporters": {"node": {"labels": "rack=7"}}})
     with pytest.raises(BadRequest):
         backend.set_exporter("node", {"labels": "rack=7"})
+
+
+@pytest.mark.parametrize("port", [70000, 0, -1, True])
+def test_a_port_nothing_can_listen_on_is_refused_and_ignored_in_the_file(rig, tmp_path,
+                                                                        monkeypatch, port):
+    """
+    A port is a number from 1 to 65535, and true is not one although it counts as a number:
+    stored, it is a target nothing answers on. Both routes refuse it, and the file's reader
+    leaves it out and says so in the listing.
+    """
+    from trixd.common.errors import BadRequest
+
+    backend = _prometheus_rig(tmp_path, monkeypatch, {})
+
+    with pytest.raises(BadRequest):
+        backend.set_exporter("lshw", {"port": port})
+    with pytest.raises(BadRequest):
+        backend.set_applied("group:gpu", {"exporters": {"lshw": {"port": port}}})
+
+    backend.config({"exporters_file": _factory_file(tmp_path, {
+        "nodes": {"node": {"port": 14200}, "lshw": {"port": port, "interval": "5m"}}})})
+    factory = backend.list_exporters()["factory"]
+    assert factory["nodes"]["lshw"] == {"interval": "5m"}, factory["nodes"]
+    assert any("lshw" in said and "port" in said for said in factory["ignored"]), factory
+
+
+@pytest.mark.parametrize("deviation", ["yes", 1, ["port", 14208]])
+def test_a_deviation_is_false_true_or_fields(rig, tmp_path, monkeypatch, deviation):
+    """
+    Anything else stored for an exporter reads as on and is warned about for every node on
+    every render, so it is refused where it is sent; null stays, being how one is cleared.
+    """
+    from trixd.common.errors import BadRequest
+
+    backend = _prometheus_rig(tmp_path, monkeypatch, {})
+
+    with pytest.raises(BadRequest, match="lshw"):
+        backend.set_applied("group:gpu", {"exporters": {"lshw": deviation}})
+    held = backend.set_applied("group:gpu", {"exporters": {"lshw": None, "node": True}})
+    assert held["exporters"] == {"lshw": None, "node": True}, held
+
+
+def test_a_refused_field_is_named_with_its_exporter_and_value(rig, tmp_path, monkeypatch):
+    """
+    The refusal is the caller's only account of what was wrong with the body, so it says
+    which exporter, which field and what was sent, on both routes.
+    """
+    from trixd.common.errors import BadRequest
+
+    backend = _prometheus_rig(tmp_path, monkeypatch, {})
+
+    with pytest.raises(BadRequest) as scope:
+        backend.set_applied("group:gpu", {"exporters": {"node": {"interval": "soon"}}})
+    with pytest.raises(BadRequest) as definition:
+        backend.set_exporter("lshw", {"timeout": "later"})
+    assert all(word in str(scope.value) for word in ("node", "interval", "soon")), scope.value
+    assert all(word in str(definition.value) for word in ("lshw", "timeout", "later")), \
+        definition.value
 
 
 def test_two_scope_changes_at_one_version_keep_both_exporters(rig, tmp_path, monkeypatch,
@@ -5571,6 +5716,34 @@ def test_expiring_a_silence_alertmanager_does_not_hold_is_a_404(rig, tmp_path, m
     assert identifier in str(refused.value), str(refused.value)
     assert sent[0]["method"] == "DELETE"
     assert sent[0]["url"].endswith(f"/api/v2/silence/{identifier}"), sent[0]["url"]
+
+
+def test_a_silence_alertmanager_refuses_is_the_callers_400(rig, tmp_path, monkeypatch):
+    """
+    Alertmanager judges the matchers by rules of its own, so its 400 on a create is about
+    what the caller sent: answered as a 400 in its own words, never as the 502 that says
+    the service is broken. On any other call its 400 stays a 502.
+    """
+    from types import SimpleNamespace
+
+    from trixd.common.errors import TrixdError
+    from trixd.plugins.alertmanager import backend as alertmanager
+
+    said = '"silence invalid: invalid label matcher 0: invalid regular expression"'
+    backend, _ = _alertmanager_rig(tmp_path, monkeypatch)
+    monkeypatch.setattr(alertmanager.requests, "request", lambda method, asked, **kwargs:
+                        SimpleNamespace(status_code=400, text=said, json=lambda: said))
+
+    body = {"matchers": [{"label": "alertname", "value": "(", "regex": True}],
+            "comment": "maintenance", "duration": "1h"}
+    with pytest.raises(TrixdError) as refused:
+        backend.silence(body, caller=SimpleNamespace(name="harry"))
+    assert refused.value.status_code == 400, f"{refused.value.status_code}: {refused.value}"
+    assert "invalid regular expression" in str(refused.value), str(refused.value)
+
+    with pytest.raises(TrixdError) as broken:
+        backend.silences()
+    assert broken.value.status_code == 502, f"{broken.value.status_code}: {broken.value}"
 
 
 def test_the_alertmanager_loopback_is_probed_once_and_then_asked_unverified(rig, tmp_path,

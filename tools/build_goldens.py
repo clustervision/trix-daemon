@@ -30,8 +30,9 @@ account for.
 
 Those packages are not on PyPI and are not in requirements.txt, so this runs on a
 controller that has them and never in the pipeline; the files it writes are committed, and
-test_golden_files.py reads them. Run it when the table changes, or to bless a generator
-that legitimately writes something new:
+test_golden_files.py reads them. They are a baseline, and what slurmctld and libgenders
+accept is the authority: this rewrites every case, so a golden the table says was written
+by hand has to be put back afterwards. Run it when the table changes:
 
     python tools/build_goldens.py
 """

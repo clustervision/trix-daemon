@@ -177,8 +177,9 @@ open sockets, judged or not, and one more is closed with 1013. A message is at m
 
 **A socket outlives its route.** On an unload or a reload the routes go, but an open
 socket stays with the backend that was let go of. The loader calls that backend's
-`close()` if it has one, once, from a worker thread and not on the event loop: close
-the sockets from there by handing the close to the loop, for instance
+`close()` if it has one, once, from a worker thread and not on the event loop, and
+calls it the same way on every loaded backend when the daemon is stopped or
+restarted: close the sockets from there by handing the close to the loop, for instance
 `asyncio.run_coroutine_threadsafe(websocket.close(1012), loop)`. A `close()` that
 fails is logged and changes nothing else.
 
@@ -193,13 +194,22 @@ reload endpoint answers 409 with the reason.
 |---|---|
 | the plugin is named `luna` | refused; that name is the pass-through to Luna |
 | the manifest calls itself something other than its directory | refused |
+| the manifest is not a mapping, does not parse, or names no plugin | refused |
 | a user endpoint declares no minimum role, or one not on the ladder | refused; only a render with no `serve` may leave it out |
 | a path carries `{` or `}` | refused; a variable is written `<name>` |
 | an endpoint names a handler the backend does not have | refused |
+| an endpoint names no handler and is not a render | refused; nothing would answer it |
+| an endpoint's `token` is anything but `user` or `node` | refused; the gate knows no other kind |
 | a schema does not parse, or a verb is not one of the four | refused |
 | a schema declares no fields | refused; every body would be accepted and reach the handler empty |
 | a schema field has a `type` or `items` that is not one of the seven, or a key that is not a rule's | refused; the first was checked as a string and the second dropped, both in silence |
+| a schema field's rule is not a mapping of the rule's own keys | refused |
+| an endpoint names a `schema` the manifest does not declare, or declares one on `DELETE` | refused; there is nothing to check a body against, or no body to check |
 | a `params` entry declares a `type` other than `string` | refused; a path variable reaches the handler as text |
+| a `params` entry names a variable the path does not have | refused; the document would show a parameter no call can send |
+| a path variable is named `body`, `caller` or `request` | refused; that is how a handler is given its body, its caller and the request |
+| a `query` parameter is named as one of those three, as a path variable of the same endpoint, or as anything that is not a plain identifier, or has a `type` that is not `string`, `integer` or `boolean` | refused |
+| an `errors` entry documents a status outside 400 to 599 | refused |
 | a render names no producer on the backend, or a `coalesce` that is not a duration | refused |
 | a render's producer is `async def`, or cannot be called with no arguments | refused; the engine calls it with none and never awaits it |
 | a render's `serve` is anything but `json` | refused; whatever it named would be served as JSON |
@@ -215,6 +225,7 @@ reload endpoint answers 409 with the reason.
 | a `replicate` endpoint serves a read alongside its write | refused; replication is applied per verb, so the read would write an outbox row on every call |
 | a `replicate` endpoint declares a `query` parameter | refused; it would be written down as naming what the call is for, so two calls for one node would not be kept in order |
 | a `replicate` handler needs `caller` or `request`, or needs `body` on a route with no `schema` | refused; the other controller hands over the path variables and a declared body only, so give the argument a default |
+| a `replicate` handler is `async def` | refused; the other controller calls it without awaiting it, so the work would not happen there and the call would still read as applied |
 | a `hooks` entry is not named `<source>.<object>.<event>`, or names a missing handler | refused |
 | an endpoint handler takes a positional-only argument the route could not fill | refused; everything is handed over by keyword |
 | a hook handler takes a positional-only argument the payload could not fill | refused |
@@ -333,8 +344,8 @@ def drain(self, body, request):
         answer = persons.call(person, "GET", f"config/node/{name}")
 ```
 
-`persons.caller` is the person behind a user's trixd token, and `None` for no token,
-rootus, a node, a service or a token Luna minted: the plugin decides what those get.
+`persons.caller` is the person behind a user's trixd token, and `None` for no token, one
+trixd cannot verify, rootus, a node or a token Luna minted: the plugin decides what those get.
 The token is the one in `~/.luna/token`, else one signed in for with the person's own
 `~/.luna/luna.ini`, else one the `[DELEGATE:LUNA]` account obtains on their behalf, and
 requests go where a person's calls go. `call` alone drops a kept token Luna refuses and
@@ -485,9 +496,11 @@ peer's `POST /system/replication/apply`, which calls the same handler there rath
 re-entering the route, so there is nothing that can loop. The row stays until the peer
 takes it: a peer that is away is offered it again, with a growing gap between offers,
 for as long as that lasts; one that answers without doing the work is given up on once it
-has owed the row for long enough; and a 4xx that is not 401 or 403 - a peer that does not
-serve this endpoint, say - is terminal at once. `GET /system/replication/owed` lists what
-is still owed, and `/api/v1/system/health` counts it under `owed` for a monitor. Where
+has owed the row for an hour; and a 4xx that is not 401 or 403 - a peer that does not
+serve this endpoint, say - is terminal at once. A row given up on or refused is kept for a
+day, and then let go of together with the later calls for that node it was holding.
+`GET /system/replication/owed` lists what is still owed, and `/api/v1/system/health`
+counts it under `owed` for a monitor. Where
 `[REPLICATION]` names no peers, or is switched off, nothing is written down and the
 answer says so. The flag is the author's, read from the manifest alone: no setting gives it
 to a route that does not declare it. It carries a plugin's own writing endpoint and nothing

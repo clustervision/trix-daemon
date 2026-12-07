@@ -31,6 +31,7 @@ __email__       = "sumit.sharma@clustervision.com"
 __status__      = "Production"
 
 import asyncio
+import logging
 import os
 import ssl
 import stat
@@ -606,7 +607,7 @@ def _handler_the_daemon_serves_with():
     """
     found = {}
 
-    async def instead_of_hypercorn(application, hypercorn_config) -> None:
+    async def instead_of_hypercorn(application, hypercorn_config, **given) -> None:
         """
         Read the handler off the running loop and let serving finish.
         """
@@ -631,3 +632,49 @@ def test_the_close_notify_race_is_counted_and_every_other_fault_still_reported()
     handler(loop, {"exception": ValueError("something else entirely")})
     assert serving.states()["closed_unanswered"] == 1, "something else was counted as the race"
     assert len(loop.reported) == 2, "a fault was absorbed instead of being reported"
+
+
+def test_hypercorn_reports_the_close_notify_race_no_second_time():
+    """
+    The race also leaves the application, and hypercorn logs that with a traceback beside
+    the one line the loop handler says. Its handlers are replaced when it starts, as here,
+    so what keeps the record out has to survive that; any other fault still arrives.
+    """
+    said = []
+
+    class Kept(logging.Handler):
+        """
+        The messages and errors that reached hypercorn's error log.
+        """
+
+        def emit(self, record) -> None:
+            """
+            Keep the message and the reason of what it carries.
+            """
+            said.append((record.getMessage(), getattr(record.exc_info[1], "reason", "")))
+
+    async def instead_of_hypercorn(application, hypercorn_config, **given) -> None:
+        """
+        Report three faults the way hypercorn reports what an application raised.
+        """
+        errors = logging.getLogger("hypercorn.error")
+        errors.handlers = [Kept()]
+        for error in (_ssl_error("APPLICATION_DATA_AFTER_CLOSE_NOTIFY"),
+                      _ssl_error("SSLV3_ALERT_BAD_CERTIFICATE"), ValueError("another")):
+            try:
+                raise error
+            except (ssl.SSLError, ValueError):
+                errors.exception("Error in ASGI Framework")
+
+    errors = logging.getLogger("hypercorn.error")
+    handlers, filters = list(errors.handlers), list(errors.filters)
+    try:
+        asyncio.run(server._run(instead_of_hypercorn, object(), object()))
+    finally:
+        errors.handlers, errors.filters = handlers, filters
+
+    reasons = [reason for _, reason in said]
+    assert "APPLICATION_DATA_AFTER_CLOSE_NOTIFY" not in reasons, \
+        "the teardown race was logged with its traceback as well as counted"
+    assert reasons == ["SSLV3_ALERT_BAD_CERTIFICATE", ""], \
+        f"a fault somebody has to see did not reach hypercorn's log: {said}"
