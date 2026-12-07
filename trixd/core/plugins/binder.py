@@ -99,6 +99,10 @@ def replication_problems(handler, endpoint: Endpoint) -> list:
     hands over the path variables, and the body where a schema declares one, and has
     neither the caller nor the request. Each would be a 500 there on every delivery.
     """
+    if inspect.iscoroutinefunction(handler):
+        # Applied there by a plain call, so the work would never run and the row read as done.
+        return [f"{endpoint.handler} is async; the other controller calls it when it "
+                f"applies a replicated call, and never awaits it"]
     try:
         accepted = inspect.signature(handler).parameters
     except (TypeError, ValueError):

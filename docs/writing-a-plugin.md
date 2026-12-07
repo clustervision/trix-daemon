@@ -215,6 +215,7 @@ reload endpoint answers 409 with the reason.
 | a `replicate` endpoint serves a read alongside its write | refused; replication is applied per verb, so the read would write an outbox row on every call |
 | a `replicate` endpoint declares a `query` parameter | refused; it would be written down as naming what the call is for, so two calls for one node would not be kept in order |
 | a `replicate` handler needs `caller` or `request`, or needs `body` on a route with no `schema` | refused; the other controller hands over the path variables and a declared body only, so give the argument a default |
+| a `replicate` handler is `async def` | refused; the other controller calls it without awaiting it, so the work would not happen there and the call would still read as applied |
 | a `hooks` entry is not named `<source>.<object>.<event>`, or names a missing handler | refused |
 | an endpoint handler takes a positional-only argument the route could not fill | refused; everything is handed over by keyword |
 | a hook handler takes a positional-only argument the payload could not fill | refused |
@@ -485,9 +486,11 @@ peer's `POST /system/replication/apply`, which calls the same handler there rath
 re-entering the route, so there is nothing that can loop. The row stays until the peer
 takes it: a peer that is away is offered it again, with a growing gap between offers,
 for as long as that lasts; one that answers without doing the work is given up on once it
-has owed the row for long enough; and a 4xx that is not 401 or 403 - a peer that does not
-serve this endpoint, say - is terminal at once. `GET /system/replication/owed` lists what
-is still owed, and `/api/v1/system/health` counts it under `owed` for a monitor. Where
+has owed the row for an hour; and a 4xx that is not 401 or 403 - a peer that does not
+serve this endpoint, say - is terminal at once. A row given up on or refused is kept for a
+day, and then let go of together with the later calls for that node it was holding.
+`GET /system/replication/owed` lists what is still owed, and `/api/v1/system/health`
+counts it under `owed` for a monitor. Where
 `[REPLICATION]` names no peers, or is switched off, nothing is written down and the
 answer says so. The flag is the author's, read from the manifest alone: no setting gives it
 to a route that does not declare it. It carries a plugin's own writing endpoint and nothing
