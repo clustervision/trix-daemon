@@ -6817,7 +6817,7 @@
         "operationId": "prometheus_import_hw_rules_patch_api_v1_prometheus_hw_rules__node__patch",
         "parameters": [
           {
-            "description": "The node the token is for: its short name or full hostname",
+            "description": "The node the token is for, by the name Luna holds; a name without a dot also by its full hostname",
             "examples": {
               "example": {
                 "value": "node001"
@@ -6827,7 +6827,7 @@
             "name": "node",
             "required": true,
             "schema": {
-              "description": "The node the token is for: its short name or full hostname",
+              "description": "The node the token is for, by the name Luna holds; a name without a dot also by its full hostname",
               "title": "Node",
               "type": "string"
             }

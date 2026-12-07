@@ -356,7 +356,7 @@ endpoints:
       sent, are set on every rule. Prometheus is reloaded only when the file changed, so a
       thousand nodes booting at once cost a handful of reloads.
     params:
-      node: {description: "The node the token is for: its short name or full hostname", example: node001}
+      node: {description: "The node the token is for, by the name Luna holds; a name without a dot also by its full hostname", example: node001}
     request_example: {force: false}
     response:
       description: What was written, and whether anything changed
