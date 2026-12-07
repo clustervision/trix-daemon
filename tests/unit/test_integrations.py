@@ -1624,7 +1624,8 @@ def test_the_directory_hands_obol_no_list_it_would_misread(rig, monkeypatch):
 def test_the_directory_refuses_an_empty_password(rig, monkeypatch):
     """
     An empty password is not a way to send none: the user would be made, or changed,
-    with the password silently left out.
+    with the password silently left out. One with a line break in it is read as one line,
+    so it would be left out or cut the same way.
     """
     from trixd.plugins.directory.backend import Backend
 
@@ -1633,6 +1634,11 @@ def test_the_directory_refuses_an_empty_password(rig, monkeypatch):
         Backend().create_user({"username": "dave", "password": ""})
     with pytest.raises(BadRequest, match="password"):
         Backend().update_user("carol", {"password": "", "shell": "/bin/zsh"})
+    for broken in ("\n", "abc\ndef"):
+        with pytest.raises(BadRequest, match="password"):
+            Backend().create_user({"username": "dave", "password": broken})
+        with pytest.raises(BadRequest, match="password"):
+            Backend().update_user("carol", {"password": broken})
     assert not _written(calls), f"a refused password still reached obol: {_written(calls)}"
 
 
