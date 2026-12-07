@@ -509,13 +509,13 @@ def _resolvable(fullset: list, held) -> None:
     if unresolved and now - (_deferred_since or now) < RESOLVE_WAIT:
         _deferred_since = _deferred_since or now
         renders().again(RENDER, RETRY)
-        raise NotNow(f"{', '.join(unresolved[:NAMED])} does not resolve yet, and slurmctld "
+        raise NotNow(f"{trixlog.named(unresolved)} does not resolve yet, and slurmctld "
                      f"drops a node it cannot resolve, so the render wrote nothing; it runs "
                      f"again in {RETRY:.0f} s")
     if unresolved:
         LOGGER.warning("%s %s after %.0f s, so the slurm blocks are written and slurm "
                        "reconfigured anyway, and slurmctld may drop it: run `scontrol "
-                       "reconfigure` once it resolves", ", ".join(unresolved[:NAMED]),
+                       "reconfigure` once it resolves", trixlog.named(unresolved),
                        "still does not resolve" if refused else "still has no answer from DNS",
                        RESOLVE_WAIT)
     _deferred_since = 0.0

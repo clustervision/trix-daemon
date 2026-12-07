@@ -364,6 +364,59 @@ def test_a_name_that_never_resolves_is_written_after_the_wait(rig, monkeypatch, 
         said.said
 
 
+def _thirteen_dark(monkeypatch) -> list:
+    """
+    Thirteen new names, none of which resolves, handed to the wait as one pass's answer.
+    """
+    from trixd.plugins.slurm import backend as slurm
+
+    names = [f"node{number:03d}" for number in range(1, 14)]
+    monkeypatch.setattr(slurm, "_unresolved", lambda asked: (list(names), []))
+    return names
+
+
+def test_the_put_off_names_a_few_and_counts_the_rest(rig, monkeypatch):
+    """
+    The reason a render was put off is one line: the first names and how many more, as
+    every other line that lists nodes says it.
+    """
+    from trixd.core.render.engine import NotNow
+    from trixd.plugins.slurm import backend as slurm
+
+    names = _thirteen_dark(monkeypatch)
+    with pytest.raises(NotNow) as put_off:
+        slurm._resolvable([{"name": name} for name in names], None)
+
+    said = str(put_off.value)
+    assert "and 3 more" in said and names[10] not in said, said
+
+
+def test_the_forced_write_names_a_few_and_counts_the_rest(rig, monkeypatch):
+    """
+    The warning when the wait runs out is bounded the same way as the put-off before it.
+    """
+    from trixd.core.render.engine import NotNow
+    from trixd.plugins.slurm import backend as slurm
+
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    names = _thirteen_dark(monkeypatch)
+    fullset = [{"name": name} for name in names]
+    said = _Said()
+    trixlog.get("slurm").addHandler(said)
+    try:
+        with pytest.raises(NotNow):
+            slurm._resolvable(fullset, None)
+        clock[0] += slurm.RESOLVE_WAIT + 1
+        slurm._resolvable(fullset, None)
+    finally:
+        trixlog.get("slurm").removeHandler(said)
+
+    warned = [text for level, text in said.said if level == "WARNING"]
+    assert len(warned) == 1, said.said
+    assert "and 3 more" in warned[0] and names[10] not in warned[0], warned[0]
+
+
 def test_many_new_names_wait_for_one_and_reconfigure_once(rig, monkeypatch, tmp_path):
     """
     A burst of creates coalesces into the wait: one name in the dark stops the lookups and
