@@ -614,7 +614,8 @@ endpoints:
     description: |
       Changes an exporter everywhere it applies, which is how a site that runs one on another
       port says so once rather than per group. An exporter the baseline has never heard of is
-      defined by this call.
+      defined by this call, and is then scraped on the nodes; a controller takes it only where
+      `controllers` or its own hostname names it under `exporters/applied`.
     params:
       exporter: {description: "The exporter's name", example: lshw}
     request_example: {port: 24208}

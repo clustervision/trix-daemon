@@ -276,21 +276,26 @@ def _applied(base: dict, deviation) -> dict:
     return merged
 
 
-def resolve(baseline: dict, definitions: dict, scopes: list) -> dict:
+def resolve(baseline: dict, definitions: dict, scopes: list, new=()) -> dict:
     """
     What is scraped somewhere: the baseline, what the site has defined on top, then each scope
     in turn from the least specific to the most.
 
-    A scope may name an exporter the baseline has never heard of, which defines it rather than
-    failing - that is how a site adds its own.
+    A definition changes an exporter this baseline has and adds the ones named in `new`; any
+    other stays off this ladder until a scope names it, which then starts from the definition.
+    A scope may name an exporter nothing has heard of, which defines it rather than failing -
+    that is how a site adds its own.
     """
+    definitions = definitions or {}
     resolved = {name: dict(fields or {}) for name, fields in (baseline or {}).items()}
-    for name, fields in (definitions or {}).items():
-        resolved[name] = {**resolved.get(name, {}), **(fields or {})}
+    for name, fields in definitions.items():
+        if name in resolved or name in new:
+            resolved[name] = {**resolved.get(name, {}), **(fields or {})}
     off = set()
     for body in scopes:
         for name, deviation in (body or {}).items():
-            applied = _applied(resolved.get(name, {}), deviation)
+            base = resolved[name] if name in resolved else definitions.get(name) or {}
+            applied = _applied(base, deviation)
             if applied is None:
                 # Its fields stay, so a more specific scope can switch it back on as it was.
                 off.add(name)
@@ -304,15 +309,21 @@ def resolve(baseline: dict, definitions: dict, scopes: list) -> dict:
 def for_node(name: str, group: str, baseline: dict, definitions: dict, rows: dict) -> dict:
     """
     One node: the cluster, then its group, then the node itself.
+
+    An exporter the site defined from nothing is the nodes'. One only the controllers baseline
+    has is not: changing a field of it must not start scraping it on every node.
     """
+    controllers = baseline.get(CONTROLLERS) or {}
     return resolve(baseline.get(NODES) or {}, definitions,
                    [rows.get(CLUSTER), rows.get(GROUP.format(group)) if group else None,
-                    rows.get(NODE.format(name))])
+                    rows.get(NODE.format(name))],
+                   new=[one for one in definitions or {} if one not in controllers])
 
 
 def for_controller(hostname: str, baseline: dict, definitions: dict, rows: dict) -> dict:
     """
-    One controller: every controller, then this one by its own name.
+    One controller: every controller, then this one by its own name. A definition adds
+    nothing here by itself: a controller takes a new exporter where one of its scopes says so.
     """
     return resolve(baseline.get(CONTROLLERS) or {}, definitions,
                    [rows.get(EVERY_CONTROLLER), rows.get(hostname)])

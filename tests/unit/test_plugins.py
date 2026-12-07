@@ -3317,6 +3317,35 @@ def test_a_definition_moves_a_port_everywhere_without_touching_the_file(rig, tmp
     assert resolved["node"]["port"] == 24200
 
 
+def test_a_definition_stays_on_the_ladder_the_exporter_is_on(rig, tmp_path):
+    """
+    A definition changes an exporter where the baseline has it and nowhere else, so moving
+    the port of a nodes' exporter does not start scraping it on every controller, nor the
+    other way round. One defined from nothing is the nodes', until a controller scope names it.
+    """
+    from trixd.plugins.prometheus import exporters
+
+    baseline = exporters.factory(_factory_file(tmp_path))
+    defined = {"qaexp": {"port": 9500, "interval": "1m"}, "lshw": {"port": 24208},
+               "ha": {"port": 24205}}
+
+    node = exporters.for_node("node001", "compute", baseline, defined, {})
+    controller = exporters.for_controller("ctrl1.cluster", baseline, defined, {})
+
+    assert node["qaexp"] == {"port": 9500, "interval": "1m"}, node
+    assert node["lshw"] == {"port": 24208, "interval": "5m"}, node
+    assert controller["ha"] == {"port": 24205}, controller
+    assert "qaexp" not in controller and "lshw" not in controller, \
+        f"a definition put a nodes' exporter on a controller: {sorted(controller)}"
+    assert "ha" not in node, f"a definition put a controllers' exporter on a node: {sorted(node)}"
+
+    rows = {"controllers": {"qaexp": True}, "ctrl2.cluster": {"qaexp": {"interval": "5m"}}}
+    one = exporters.for_controller("ctrl1.cluster", baseline, defined, rows)
+    two = exporters.for_controller("ctrl2.cluster", baseline, defined, rows)
+    assert one.get("qaexp") == {"port": 9500, "interval": "1m"}, one
+    assert two.get("qaexp") == {"port": 9500, "interval": "5m"}, two
+
+
 def test_a_controller_resolves_on_its_own_ladder_and_not_the_nodes(rig, tmp_path):
     """
     The two ladders are separate on purpose: a rule written for every node must not land on a
