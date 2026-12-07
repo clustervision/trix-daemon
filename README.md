@@ -529,7 +529,7 @@ python -m pytest
 | Luna behind a proxy | `tests/unit/test_luna_proxy.py` | trixd's own calls to Luna never carried by a proxy the environment names |
 | File init | `tests/unit/test_files_init.py` | what gives the slurm files and the genders file their first managed block |
 | osimage | `tests/unit/test_osimage_checkout.py`, `test_osimage_detect.py`, `test_osimage_plugin.py`, `test_osimage_push.py`, `test_osimage_runner.py`, `test_osimage_supervisor.py` | the image build with every command stubbed: where the books come from, the source detector, the routes, what a build tells Luna, the runner and the supervisor pass |
-| Generated files | `tests/unit/test_golden_files.py` | the whole slurm and genders files against what the packaged generators write for the same nodes |
+| Generated files | `tests/unit/test_golden_files.py` | the whole slurm and genders files against the baseline cases, which slurmctld and libgenders accept |
 
 Each test builds its own daemon in a temporary directory, so nothing outside the
 checkout is read or written, and the suite runs on Windows as well as Linux.

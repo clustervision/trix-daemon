@@ -24,9 +24,9 @@ import re
 from collections.abc import Iterable
 
 
-# trinityx-config-slurm folds a NodeSet line on a name's FIRST run of digits and orders the
-# names by prefix, then suffix, then that number. Three writers keep these files, so the bytes
-# a NodeSet line carries have to be theirs.
+# A NodeSet line folds on the FIRST run of digits after a name's first letter and orders the
+# names by prefix, then suffix, then that number. What it has to be is a list slurmctld reads
+# back as exactly these nodes; this fold is the one the golden files hold.
 _FIELDS = re.compile(r"([a-zA-Z_.-]+)([0-9]+)?([a-zA-Z0-9_.-]+)?")
 
 
@@ -66,8 +66,10 @@ class _Number:
 
 def _split(name: str) -> tuple:
     """The name as prefix, first number and whatever follows it."""
-    prefix, digits, suffix = _FIELDS.search(name).groups()
-    return prefix, _Number(digits) if digits else None, suffix
+    found = _FIELDS.search(name)
+    prefix, digits, suffix = found.groups()
+    # Digits before the first letter are part of the name: dropped, the line names other nodes.
+    return name[:found.start()] + prefix, _Number(digits) if digits else None, suffix
 
 
 def _ranges(numbers: list) -> str:
@@ -106,11 +108,11 @@ def _term(numbers: list) -> str:
 
 
 def fold_nodeset(names: Iterable[str]) -> str:
-    """node[001-003], folded as the other writers of the slurm files fold a NodeSet line."""
+    """node[001-003]: the names of one NodeSet line, folded into what slurmctld expands."""
     names = list(names)
     try:
         return _collect(names) if names else ""
     except (AttributeError, TypeError, ValueError):
-        # What the generators' own filter answers for a set it cannot fold - a name carrying
-        # no letters, a run that changes width partway - and these bytes have to be theirs.
+        # A set this cannot fold - a name carrying no letters, a run that changes width
+        # partway - is written as the plain list, which slurmctld reads as it stands.
         return ",".join(names)

@@ -60,7 +60,7 @@ steps:
 checklist:
   - text: no route sends its write to the other controller
     test: tests/unit/test_plugins.py::test_the_slurm_and_genders_plugins_send_no_write_to_the_other_controller
-  - text: the file the render leaves is the file the packaged generator leaves, byte for byte
+  - text: the file the render leaves is the golden file of every case, whole
     test: tests/unit/test_golden_files.py::test_the_genders_render_writes_what_the_generators_wrote
   - text: a second pass leaves one block, in the markers the other writers find
     test: tests/unit/test_golden_files.py::test_the_genders_render_writes_no_second_block

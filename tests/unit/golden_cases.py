@@ -21,12 +21,12 @@
 The slurm and genders files case by case: what Luna holds, the file as the administrator
 left it, and the whole file a render has to leave behind.
 
-Luna's own config hooks, the OOD slurm app and these renders all write these files through
-the same generators, so whatever this daemon writes has to be what the others write, down
-to the byte. tools/build_goldens.py runs the packaged generators over this table on a
-controller that has them and writes tests/unit/golden/; test_golden_files.py holds the
-table and those files against each other. Nothing here imports a generator, so the
-comparison runs where none is installed, which is everywhere the suite runs.
+tests/unit/golden/ holds those whole files as a baseline: tools/build_goldens.py takes it
+from the packaged generators over this table, on a controller that has them, and a case
+that says so was written by hand to what slurmctld accepts, which is the authority.
+test_golden_files.py holds the table and those files against each other. Nothing here
+imports a generator, so the comparison runs where none is installed, which is everywhere
+the suite runs.
 """
 
 __author__      = "Antoine Schonewille"
@@ -80,6 +80,17 @@ NODESETS: tuple = (
     (("gpu-node001", "gpu-node002"), "gpu-node[001-002]"),
     (("node001.cluster", "node002.cluster"), "node[001-002].cluster"),
     (("node1", "node2", "node10"), "node[1-2,10]"),
+)
+
+# Names that start with a digit, written by hand and not read off the generators' filter,
+# which drops the leading digits: slurmctld refuses a partition whose nodeset names a node
+# it does not hold, so what it reads back as these nodes is what is right.
+DIGIT_FIRST: tuple = (
+    (("1a01", "1a02", "2a01"), "1a[01-02],2a01"),
+    (("001node", "002node", "003node"), "001node,002node,003node"),
+    (("1node", "2node"), "1node,2node"),
+    (("2u-node01", "2u-node02"), "2u-node[01-02]"),
+    (("10gnode1", "10gnode2"), "10gnode[1-2]"),
 )
 
 
@@ -232,6 +243,31 @@ CASES: tuple = (
                      "GroupName=gpu",
                      "NodeName=node002 Name=mps Count=100 no_consume=true # GroupName=gpu"],
             "genders": ["node001 all,gpu", "node002 all,gpu"],
+        },
+    },
+    {
+        "case": "names-starting-with-a-digit",
+        "why": "digits before a name's first letter are part of the name: a nodeset "
+               "without them names nodes slurmctld does not hold, and it refuses the "
+               "partition. Written by hand, as slurmctld itself folds these names",
+        "luna": {"1a01": {"group": "blades"}, "1a02": {"group": "blades"},
+                 "2a01": {"group": "blades"}},
+        "nodes": [{"name": "1a01", "group": "blades"}, {"name": "1a02", "group": "blades"},
+                  {"name": "2a01", "group": "blades"}],
+        "defaults": {
+            "nodes": ["# NodeName=blades CPUs=8 RealMemory=16000"],
+            "partitions": ["# PartitionName=blades MaxTime=INFINITE State=UP"],
+            "gres": ["# GroupGres=blades Name=mps Count=100 no_consume=true"],
+        },
+        "expect": {
+            "nodes": ["NodeName=1a01 CPUs=8 RealMemory=16000 # GroupName=blades",
+                      "NodeName=1a02 CPUs=8 RealMemory=16000 # GroupName=blades",
+                      "NodeName=2a01 CPUs=8 RealMemory=16000 # GroupName=blades"],
+            "partitions": ["PartitionName=blades Nodes=blades MaxTime=INFINITE State=UP"],
+            "gres": ["NodeName=1a01 Name=mps Count=100 no_consume=true # GroupName=blades",
+                     "NodeName=1a02 Name=mps Count=100 no_consume=true # GroupName=blades",
+                     "NodeName=2a01 Name=mps Count=100 no_consume=true # GroupName=blades"],
+            "genders": ["1a01 all,blades", "1a02 all,blades", "2a01 all,blades"],
         },
     },
     {

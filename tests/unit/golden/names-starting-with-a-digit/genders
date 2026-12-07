@@ -1,0 +1,8 @@
+# the administrator's own header, which the render leaves alone
+#### TrinityX Managed block start ####
+
+1a01 all,blades
+1a02 all,blades
+2a01 all,blades
+#### TrinityX Managed block end   ####
+# and the administrator's own footer
