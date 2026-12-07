@@ -135,7 +135,7 @@ endpoints:
         comment: Replacing a DIMM
         matchers: [{label: hostname, value: node001.cluster, regex: false, negative: false}]
     errors:
-      400: No matcher was given, one names no label or value, or the time it would end could not be used
+      400: No matcher was given, one names no label or value, the time it would end could not be used, or Alertmanager refuses the matchers, in which case the answer carries its own words
       422: matchers or comment was not sent at all
       502: Alertmanager did not answer, or the credential it needs could not be read
 

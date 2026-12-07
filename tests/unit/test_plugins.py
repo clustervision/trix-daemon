@@ -5681,6 +5681,34 @@ def test_expiring_a_silence_alertmanager_does_not_hold_is_a_404(rig, tmp_path, m
     assert sent[0]["url"].endswith(f"/api/v2/silence/{identifier}"), sent[0]["url"]
 
 
+def test_a_silence_alertmanager_refuses_is_the_callers_400(rig, tmp_path, monkeypatch):
+    """
+    Alertmanager judges the matchers by rules of its own, so its 400 on a create is about
+    what the caller sent: answered as a 400 in its own words, never as the 502 that says
+    the service is broken. On any other call its 400 stays a 502.
+    """
+    from types import SimpleNamespace
+
+    from trixd.common.errors import TrixdError
+    from trixd.plugins.alertmanager import backend as alertmanager
+
+    said = '"silence invalid: invalid label matcher 0: invalid regular expression"'
+    backend, _ = _alertmanager_rig(tmp_path, monkeypatch)
+    monkeypatch.setattr(alertmanager.requests, "request", lambda method, asked, **kwargs:
+                        SimpleNamespace(status_code=400, text=said, json=lambda: said))
+
+    body = {"matchers": [{"label": "alertname", "value": "(", "regex": True}],
+            "comment": "maintenance", "duration": "1h"}
+    with pytest.raises(TrixdError) as refused:
+        backend.silence(body, caller=SimpleNamespace(name="harry"))
+    assert refused.value.status_code == 400, f"{refused.value.status_code}: {refused.value}"
+    assert "invalid regular expression" in str(refused.value), str(refused.value)
+
+    with pytest.raises(TrixdError) as broken:
+        backend.silences()
+    assert broken.value.status_code == 502, f"{broken.value.status_code}: {broken.value}"
+
+
 def test_the_alertmanager_loopback_is_probed_once_and_then_asked_unverified(rig, tmp_path,
                                                                             monkeypatch):
     """

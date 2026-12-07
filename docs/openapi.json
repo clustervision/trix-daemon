@@ -2149,7 +2149,7 @@
                 }
               }
             },
-            "description": "No matcher was given, one names no label or value, or the time it would end could not be used"
+            "description": "No matcher was given, one names no label or value, the time it would end could not be used, or Alertmanager refuses the matchers, in which case the answer carries its own words"
           },
           "401": {
             "content": {
