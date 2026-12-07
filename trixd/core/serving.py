@@ -30,6 +30,7 @@ __maintainer__  = "Sumit Sharma"
 __email__       = "sumit.sharma@clustervision.com"
 __status__      = "Production"
 
+import logging
 import ssl
 
 from trixd.common import logging as trixlog
@@ -46,6 +47,39 @@ CLOSE_NOTIFY_RACE: str = "APPLICATION_DATA_AFTER_CLOSE_NOTIFY"
 # seen of its own sockets rather than anything about the pair. No lock - the event loop is
 # the only writer, and health only reads it.
 _closed_unanswered: int = 0
+# Where hypercorn reports what an application raised. It replaces that logger's handlers
+# when it starts and leaves its filters, so a filter is what survives there.
+HYPERCORN_ERRORS: str = "hypercorn.error"
+
+
+def _is_race(error) -> bool:
+    """
+    Whether this is the teardown race, by its reason.
+    """
+    return isinstance(error, ssl.SSLError) and getattr(error, "reason", "") == CLOSE_NOTIFY_RACE
+
+
+class _RaceUnreported(logging.Filter):
+    """
+    Drop hypercorn's own report of the teardown race, traceback and all. The same error
+    also ends the connection's task, which is where exception_handler counts and says it.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """
+        False for a record carrying the race, True for every other.
+        """
+        return not (record.exc_info and _is_race(record.exc_info[1]))
+
+
+_race_unreported = _RaceUnreported()
+
+
+def quieten_hypercorn() -> None:
+    """
+    Keep the race out of hypercorn's error log; asking twice adds the filter once.
+    """
+    logging.getLogger(HYPERCORN_ERRORS).addFilter(_race_unreported)
 
 
 def exception_handler(loop, context: dict) -> None:
@@ -58,7 +92,7 @@ def exception_handler(loop, context: dict) -> None:
     """
     global _closed_unanswered
     error = context.get("exception")
-    if isinstance(error, ssl.SSLError) and getattr(error, "reason", "") == CLOSE_NOTIFY_RACE:
+    if _is_race(error):
         _closed_unanswered += 1
         LOGGER.warning("a caller wrote on a connection already being closed, so that "
                        "connection was closed without an answer; %s since start-up",

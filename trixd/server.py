@@ -139,6 +139,7 @@ async def _run(hypercorn_serve, application, hypercorn_config) -> None:
     # does not use: serving the two binds from one loop means owning the loop as well.
     loop = asyncio.get_running_loop()
     loop.set_exception_handler(serving.exception_handler)
+    serving.quieten_hypercorn()
     _on_hangup(application)
     # Taken here and not left to hypercorn, which only waits out what is still open: the
     # backends are told first, so a socket is closed by its plugin and not by the timeout.
