@@ -1748,6 +1748,7 @@ def _arch_build(tmp_path, monkeypatch, family: str, image: str, machine: str) ->
                             architecture=image, commands=commands)
         _books_file(where, "defaults/main.yml", UBUNTU_RELEASES)
     monkeypatch.setattr(runner.platform, "machine", lambda: machine)
+    monkeypatch.setattr(runner, "QEMU_LOCK", str(where / "lock" / "qemu.lock"))
     runner.Build(jobdir).run()
     return jobs.read_json(jobdir, jobs.VERDICT)["variables"], commands
 
