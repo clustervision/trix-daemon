@@ -137,9 +137,28 @@ async def _run(hypercorn_serve, application, hypercorn_config) -> None:
     """
     # Hypercorn installs a handler of its own in its multi-process entry point, which this
     # does not use: serving the two binds from one loop means owning the loop as well.
-    asyncio.get_running_loop().set_exception_handler(serving.exception_handler)
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(serving.exception_handler)
     _on_hangup(application)
-    await hypercorn_serve(application, hypercorn_config)
+    # Taken here and not left to hypercorn, which only waits out what is still open: the
+    # backends are told first, so a socket is closed by its plugin and not by the timeout.
+    asked = asyncio.Event()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(number, asked.set)
+    await hypercorn_serve(application, hypercorn_config,
+                          shutdown_trigger=lambda: _stopping(asked))
+
+
+async def _stopping(asked: asyncio.Event) -> None:
+    """
+    Hypercorn starts its graceful stop when this returns: once the daemon was asked to
+    stop, and every loaded backend has been told, as an unload tells one.
+    """
+    from trixd.core.plugins import loader
+
+    await asked.wait()
+    # In the worker pool, as an unload calls it: a close() hands its work to this loop.
+    await asyncio.get_running_loop().run_in_executor(None, loader.close_all)
 
 
 def _on_hangup(application) -> None:

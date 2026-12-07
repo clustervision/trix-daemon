@@ -606,7 +606,7 @@ def _handler_the_daemon_serves_with():
     """
     found = {}
 
-    async def instead_of_hypercorn(application, hypercorn_config) -> None:
+    async def instead_of_hypercorn(application, hypercorn_config, **given) -> None:
         """
         Read the handler off the running loop and let serving finish.
         """

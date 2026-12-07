@@ -2364,6 +2364,43 @@ def test_a_backend_whose_close_is_async_is_refused_by_the_load_and_the_check(rig
     assert any("async" in problem for problem in check(path)), "the check passed it"
 
 
+def test_a_stop_tells_every_loaded_backend_before_the_listeners_wait(rig, tmp_path):
+    """
+    A restart is a SIGTERM, and hypercorn then only waits for what is open and cuts it:
+    the backend is told first, from a worker thread as on an unload, so its sockets are
+    closed by the plugin. Hypercorn is stood in for, and awaits the trigger it is handed.
+    """
+    import asyncio
+    import signal
+
+    from trixd import server
+    from trixd.core.plugins import loader
+
+    _talker(tmp_path, TALKER + (
+        '\n    def close(self):\n        """Remember being told, and on which thread."""\n'
+        '        import threading\n'
+        '        self.told = getattr(self, "told", []) + [threading.current_thread().name]\n'))
+    backend = loader.load(rig, "talker").backend
+    seen = {}
+
+    async def instead_of_hypercorn(application, hypercorn_config, shutdown_trigger=None):
+        """
+        Serve nothing; ask the process to stop, and stop when the trigger says so.
+        """
+        if shutdown_trigger is None:
+            return
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(shutdown_trigger(), 5)
+        seen["told_by_then"] = list(getattr(backend, "told", []))
+
+    asyncio.run(server._run(instead_of_hypercorn, rig, object()))
+
+    told = getattr(backend, "told", [])
+    assert len(told) == 1, f"the backend was told {len(told)} time(s) at a stop"
+    assert told[0] != "MainThread", "close() was called on the event loop's own thread"
+    assert seen["told_by_then"] == told, "hypercorn began its stop before the backend was told"
+
+
 def test_a_swap_and_an_unload_each_tell_the_dropped_backend_once(rig, tmp_path):
     """
     A socket the old backend was handed is not a route, so taking the routes away does not

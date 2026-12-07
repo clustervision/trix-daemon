@@ -177,8 +177,9 @@ open sockets, judged or not, and one more is closed with 1013. A message is at m
 
 **A socket outlives its route.** On an unload or a reload the routes go, but an open
 socket stays with the backend that was let go of. The loader calls that backend's
-`close()` if it has one, once, from a worker thread and not on the event loop: close
-the sockets from there by handing the close to the loop, for instance
+`close()` if it has one, once, from a worker thread and not on the event loop, and
+calls it the same way on every loaded backend when the daemon is stopped or
+restarted: close the sockets from there by handing the close to the loop, for instance
 `asyncio.run_coroutine_threadsafe(websocket.close(1012), loop)`. A `close()` that
 fails is logged and changes nothing else.
 
