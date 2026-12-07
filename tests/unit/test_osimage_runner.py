@@ -727,6 +727,70 @@ def test_a_collection_ansible_does_not_find_ends_the_build_naming_it(tmp_path, m
     assert started == []
 
 
+SYSTEM_DIR = "/usr/lib/python3.12/site-packages"
+OWN_DIR = "/usr/share/ansible/collections"
+OWN_LISTED = {f"{OWN_DIR}/ansible_collections": {"ansible.posix": {"version": "1.6.2"},
+                                                 "community.general": {"version": "8.3.0"}}}
+# What rpm lists of the files of the installed packages: the package, then the file.
+PACKAGED = (f"bash                      /usr/bin/bash\n"
+            f"ansible                   {SYSTEM_DIR}/ansible_collections/community/mysql/MANIFEST.json\n"
+            f"ansible                   {SYSTEM_DIR}/ansible_collections/community/mysql/README.md\n")
+
+
+def test_a_collection_an_installed_package_supplies_is_linked_in_and_found(tmp_path, monkeypatch,
+                                                                          sigterm_restored):
+    """
+    What ansible's own search path lacks is looked for among the files of the installed
+    packages and linked, not copied, under the job: the book is given ansible's own
+    directories and that one, so what ansible has of its own still comes first.
+    """
+    commands = Commands()
+    commands.answers["ansible-galaxy"] = Ran(json.dumps(OWN_LISTED))
+    commands.answers["rpm"] = Ran(PACKAGED)
+    jobdir, started, _ = _job(tmp_path, monkeypatch, commands=commands, kernels=("5.14.0-503.el9",))
+    _on_ansibles_path(jobdir)
+    assert runner.Build(jobdir).run() == 0, _result(jobdir)["reason"]
+    home = os.path.join(jobdir, jobs.COLLECTIONS)
+    assert os.readlink(os.path.join(home, "ansible_collections", "community", "mysql")) == (
+        f"{SYSTEM_DIR}/ansible_collections/community/mysql")
+    assert started[0][1]["env"]["ANSIBLE_COLLECTIONS_PATH"] == f"{OWN_DIR}:{home}"
+    assert commands.of("rpm") == [["rpm", "-qa", "--filesbypkg"]]
+
+
+def test_a_controller_whose_ansible_finds_every_collection_does_not_ask_the_packages(
+        tmp_path, monkeypatch, sigterm_restored):
+    """
+    Nothing missing on ansible's own search path means no package query, no link and no
+    search path of the build's own.
+    """
+    commands = Commands()
+    commands.answers["ansible-galaxy"] = Ran(json.dumps(GALAXY_LISTED))
+    jobdir, started, _ = _job(tmp_path, monkeypatch, commands=commands, kernels=("5.14.0-503.el9",))
+    _on_ansibles_path(jobdir)
+    assert runner.Build(jobdir).run() == 0, _result(jobdir)["reason"]
+    assert commands.of("rpm") == []
+    assert not os.path.exists(os.path.join(jobdir, jobs.COLLECTIONS))
+    assert "ANSIBLE_COLLECTIONS_PATH" not in started[0][1]["env"]
+
+
+@pytest.mark.parametrize("answer", [Ran(PACKAGED.replace("community/mysql", "community/other")),
+                                    BackendFailure("rpm is not installed")])
+def test_a_collection_no_package_supplies_is_still_named_missing(tmp_path, monkeypatch, sigterm_restored,
+                                                                answer):
+    """
+    A package that does not hold the collection, or no rpm to ask, leaves it named as it
+    was before packages were asked.
+    """
+    commands = Commands()
+    commands.answers["ansible-galaxy"] = Ran(json.dumps(OWN_LISTED))
+    commands.answers["rpm"] = answer
+    jobdir, started, _ = _job(tmp_path, monkeypatch, commands=commands)
+    _on_ansibles_path(jobdir)
+    assert runner.Build(jobdir).run() == 1
+    assert _result(jobdir)["reason"] == "the collections are not on ansible's search path: community.mysql missing"
+    assert started == []
+
+
 def test_an_ansible_that_cannot_list_its_collections_ends_the_build_saying_so(tmp_path, monkeypatch,
                                                                               sigterm_restored):
     """

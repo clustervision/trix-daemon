@@ -922,7 +922,7 @@
                 "type": "null"
               }
             ],
-            "description": "Where the ansible collections the books import are, or empty for ansible's own search path",
+            "description": "Where the ansible collections the books import are, or empty for ansible's own search path, with a collection an installed package supplies linked in when that path lacks it",
             "examples": [
               "/trinity/local/trixd/collections"
             ],

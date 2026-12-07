@@ -102,7 +102,7 @@ schemas:
     collections:
       type: string
       optional: true
-      description: Where the ansible collections the books import are, or empty for ansible's own search path
+      description: Where the ansible collections the books import are, or empty for ansible's own search path, with a collection an installed package supplies linked in when that path lacks it
       example: /trinity/local/trixd/collections
     mirrors:
       type: object
