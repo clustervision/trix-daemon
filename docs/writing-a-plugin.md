@@ -194,13 +194,22 @@ reload endpoint answers 409 with the reason.
 |---|---|
 | the plugin is named `luna` | refused; that name is the pass-through to Luna |
 | the manifest calls itself something other than its directory | refused |
+| the manifest is not a mapping, does not parse, or names no plugin | refused |
 | a user endpoint declares no minimum role, or one not on the ladder | refused; only a render with no `serve` may leave it out |
 | a path carries `{` or `}` | refused; a variable is written `<name>` |
 | an endpoint names a handler the backend does not have | refused |
+| an endpoint names no handler and is not a render | refused; nothing would answer it |
+| an endpoint's `token` is anything but `user` or `node` | refused; the gate knows no other kind |
 | a schema does not parse, or a verb is not one of the four | refused |
 | a schema declares no fields | refused; every body would be accepted and reach the handler empty |
 | a schema field has a `type` or `items` that is not one of the seven, or a key that is not a rule's | refused; the first was checked as a string and the second dropped, both in silence |
+| a schema field's rule is not a mapping of the rule's own keys | refused |
+| an endpoint names a `schema` the manifest does not declare, or declares one on `DELETE` | refused; there is nothing to check a body against, or no body to check |
 | a `params` entry declares a `type` other than `string` | refused; a path variable reaches the handler as text |
+| a `params` entry names a variable the path does not have | refused; the document would show a parameter no call can send |
+| a path variable is named `body`, `caller` or `request` | refused; that is how a handler is given its body, its caller and the request |
+| a `query` parameter is named as one of those three, as a path variable of the same endpoint, or as anything that is not a plain identifier, or has a `type` that is not `string`, `integer` or `boolean` | refused |
+| an `errors` entry documents a status outside 400 to 599 | refused |
 | a render names no producer on the backend, or a `coalesce` that is not a duration | refused |
 | a render's producer is `async def`, or cannot be called with no arguments | refused; the engine calls it with none and never awaits it |
 | a render's `serve` is anything but `json` | refused; whatever it named would be served as JSON |
@@ -335,8 +344,8 @@ def drain(self, body, request):
         answer = persons.call(person, "GET", f"config/node/{name}")
 ```
 
-`persons.caller` is the person behind a user's trixd token, and `None` for no token,
-rootus, a node, a service or a token Luna minted: the plugin decides what those get.
+`persons.caller` is the person behind a user's trixd token, and `None` for no token, one
+trixd cannot verify, rootus, a node or a token Luna minted: the plugin decides what those get.
 The token is the one in `~/.luna/token`, else one signed in for with the person's own
 `~/.luna/luna.ini`, else one the `[DELEGATE:LUNA]` account obtains on their behalf, and
 requests go where a person's calls go. `call` alone drops a kept token Luna refuses and
