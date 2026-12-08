@@ -23,12 +23,12 @@ the build is, what it said, and how it ended. The daemon and the runner share it
 files alone.
 """
 
-__author__      = "Sumit Sharma"
+__author__      = "Giovanni Lunardi"
 __copyright__   = "Copyright 2026, TrinityX [TRIX Daemon]"
 __license__     = "GPL"
 __version__     = "1.0"
-__maintainer__  = "Sumit Sharma"
-__email__       = "sumit.sharma@clustervision.com"
+__maintainer__  = "Giovanni Lunardi"
+__email__       = "giovanni.lunardi@clustervision.com"
 __status__      = "Production"
 
 import datetime

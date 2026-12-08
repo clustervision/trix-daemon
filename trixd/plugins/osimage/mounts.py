@@ -23,12 +23,12 @@ books expect on top of one, read-only binds of a repository under an image, and 
 with the mount table read back afterwards.
 """
 
-__author__      = "Sumit Sharma"
+__author__      = "Giovanni Lunardi"
 __copyright__   = "Copyright 2026, TrinityX [TRIX Daemon]"
 __license__     = "GPL"
 __version__     = "1.0"
-__maintainer__  = "Sumit Sharma"
-__email__       = "sumit.sharma@clustervision.com"
+__maintainer__  = "Giovanni Lunardi"
+__email__       = "giovanni.lunardi@clustervision.com"
 __status__      = "Production"
 
 import os

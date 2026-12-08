@@ -23,12 +23,12 @@ of the daemon, which starts and supervises it. Luna asks, follows and packs; not
 knows Luna.
 """
 
-__author__      = "Sumit Sharma"
+__author__      = "Giovanni Lunardi"
 __copyright__   = "Copyright 2026, TrinityX [TRIX Daemon]"
 __license__     = "GPL"
 __version__     = "1.0"
-__maintainer__  = "Sumit Sharma"
-__email__       = "sumit.sharma@clustervision.com"
+__maintainer__  = "Giovanni Lunardi"
+__email__       = "giovanni.lunardi@clustervision.com"
 __status__      = "Production"
 
 # By the canonical name: the loader also imports this directory under a module name of

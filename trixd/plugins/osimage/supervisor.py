@@ -22,12 +22,12 @@ The trigger that finishes what the build processes leave: one that ended is reco
 build over its limit is stopped, and old job directories are forgotten. The same thread tells Luna how each build is going.
 """
 
-__author__      = "Sumit Sharma"
+__author__      = "Giovanni Lunardi"
 __copyright__   = "Copyright 2026, TrinityX [TRIX Daemon]"
 __license__     = "GPL"
 __version__     = "1.0"
-__maintainer__  = "Sumit Sharma"
-__email__       = "sumit.sharma@clustervision.com"
+__maintainer__  = "Giovanni Lunardi"
+__email__       = "giovanni.lunardi@clustervision.com"
 __status__      = "Production"
 
 import threading
