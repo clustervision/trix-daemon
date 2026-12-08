@@ -62,8 +62,8 @@ schemas:
         the sources may instead all be dnf repositories, directories holding repodata, taken
         as the list to build from; a repository on this controller's own disk is bound
         read-only in the image for the build. The release and arch are the record's. A
-        source may not carry a user name or password. Luna sends none unless the operator
-        names them, and the mirrors file, or the mirrors setting, then names them.
+        source may not carry a user name or password. Luna's create sends none, and the
+        mirrors file, or the mirrors setting, then names them.
       example: ["https://download.rockylinux.org/pub/rocky/9/", "/isos/Rocky-9.6-x86_64-dvd.iso"]
   settings:
     repo:
@@ -192,9 +192,9 @@ endpoints:
     description: |
       Send any of the settings; those left out keep their value, and the next create
       uses them. rootus only, because every path is read or written and every command
-      run as root. A path has to be absolute, a count or a number of seconds at
-      least one, the builder books, stub or stub-fail, and every mirrors key
-      `<distribution>/<osrelease>` or `<distribution>/<osrelease>/<architecture>` with a
+      run as root. A path has to be absolute, and `collections` may also be empty, a count or
+      a number of seconds at least one, the builder books, stub or stub-fail, and every mirrors
+      key `<distribution>/<osrelease>` or `<distribution>/<osrelease>/<architecture>` with a
       list of sources as its value; the map sent replaces the one held.
     request_example: {concurrency: 1, mirrors: {"redhat/9.6": ["https://download.rockylinux.org/pub/rocky/9/"]}}
     response:
@@ -243,7 +243,7 @@ endpoints:
       example: {name: rocky9, state: running, pid: 41872, started: "2026-10-29T10:12:03+00:00"}
     errors:
       400: The image name, the architecture, the path, a source or the mirrors file is refused; the message names what
-      409: A build of that name is running, or it is still being told to Luna, or the concurrency limit is reached; the message says which
+      409: A build of that name is running, or it is still being told to Luna, or it ended and still has a mount below its job directory, or the concurrency limit is reached; the message says which
       503: The build process could not be started
 
   - path: <name>
@@ -254,8 +254,10 @@ endpoints:
     description: |
       The build's state and phase, when it was written, started and finished, the pid of
       its process, the exit code and the reason once it ended, and the progress lines from `since`
-      on with `next` as the number to ask for next. Once the build ended the answer
-      carries `kernelversion`.
+      on with `next` as the number to ask for next. The phase is empty until the runner has
+      started, then `prepare` until the books run, then the play they are in, then `contract`
+      while the result is read from the tree. Once the runner recorded its result, which is
+      before the state leaves running, the answer carries `kernelversion` and `client_version`.
     params:
       name: {description: "The image name given at create", example: rocky9}
     query:
@@ -279,7 +281,7 @@ endpoints:
     params:
       name: {description: "The image name given at create", example: rocky9}
     response:
-      description: The build, now cancelled
+      description: The build, now cancelled, or failed or done when it ended while the cancel waited
       example: {name: rocky9, state: cancelled}
     errors:
       404: No build of that name is held

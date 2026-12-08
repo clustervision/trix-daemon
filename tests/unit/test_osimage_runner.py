@@ -36,6 +36,7 @@ import datetime
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 
@@ -1900,3 +1901,78 @@ def test_a_leap_image_of_another_arch_than_the_controllers_is_refused(tmp_path, 
     assert runner.Build(jobdir).run() == 1
     assert _result(jobdir)["reason"] == "the books build no aarch64 opensuse image on this x86_64 controller"
     assert started == []
+
+
+BROKEN_ANSIBLE = "ModuleNotFoundError: No module named 'ansible'"
+
+
+def test_an_ansible_playbook_that_cannot_say_its_version_ends_the_build_before_the_book(
+        tmp_path, monkeypatch, sigterm_restored):
+    """
+    The probe of the ansible-playbook under the interpreter is what keeps a build from
+    failing after the sources are read: one that exits non-zero is not a toolchain, and
+    no book is started with it.
+    """
+    commands = Commands()
+    commands.answers["ansible-playbook"] = Ran("", 1, BROKEN_ANSIBLE)
+    jobdir, started, _ = _job(tmp_path, monkeypatch, commands=commands)
+    code = runner.Build(jobdir).run()
+    assert commands.of("ansible-playbook") == [[f"{SETTINGS['python']}/bin/ansible-playbook", "--version"]]
+    assert started == [], "the book was started with an ansible-playbook that failed its own probe"
+    assert code == 1
+    assert _result(jobdir)["reason"] == (f"{SETTINGS['python']}/bin/ansible-playbook --version "
+                                         f"exited 1: {BROKEN_ANSIBLE}")
+
+
+def test_the_preconditions_refuse_an_ansible_playbook_that_exits_non_zero(tmp_path, monkeypatch):
+    """
+    The same with nothing stubbed between the probe and the command: a real file under
+    the interpreter's bin that exits 1.
+    """
+    repo = tmp_path / "repo"
+    for name in runner.checkout.BOOK_FILES:
+        put(str(repo / "site"), name, "")
+    script = tmp_path / "python" / "bin" / "ansible-playbook"
+    script.parent.mkdir(parents=True)
+    script.write_text(f"#!/bin/sh\necho \"{BROKEN_ANSIBLE}\" >&2\nexit 1\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(runner.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    settings = dict(BUILT, repo=str(repo), books=str(repo / "site"), python=str(tmp_path / "python"))
+    probe = runner.shell.run([str(script), "--version"])
+    assert (probe.code, probe.err) == (1, BROKEN_ANSIBLE)
+    refused = None
+    try:
+        runner.preconditions(settings, "no-such-family", str(tmp_path / "home"))
+    except runner.Failed as error:
+        refused = str(error)
+    assert refused is not None, "the preconditions passed an ansible-playbook that exits 1"
+    assert refused == f"{script} --version exited 1: {BROKEN_ANSIBLE}"
+
+
+def test_the_probe_of_ansible_playbook_stands_where_the_book_will(tmp_path, monkeypatch):
+    """
+    Ansible reads the configuration of the directory it is started in, so a probe from
+    anywhere else can refuse a build whose book would run: an ansible-playbook that
+    answers only from the books passes.
+    """
+    repo = tmp_path / "repo"
+    for name in runner.checkout.BOOK_FILES:
+        put(str(repo / "site"), name, "")
+    books = os.path.realpath(str(repo / "site"))
+    script = tmp_path / "python" / "bin" / "ansible-playbook"
+    script.parent.mkdir(parents=True)
+    script.write_text(f"#!/bin/sh\n[ \"$(pwd -P)\" = \"{books}\" ] && exit 0\n"
+                      f"echo \"{BROKEN_ANSIBLE}\" >&2\nexit 1\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(runner.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    settings = dict(BUILT, repo=str(repo), books=books, python=str(tmp_path / "python"))
+    answers = [subprocess.run([str(script), "--version"], cwd=where, check=False,
+                              capture_output=True).returncode
+               for where in (books, str(tmp_path))]
+    assert answers == [0, 1]
+    refused = None
+    try:
+        runner.preconditions(settings, "no-such-family", str(tmp_path / "home"))
+    except runner.Failed as error:
+        refused = str(error)
+    assert refused is None, "the probe of ansible-playbook did not stand in the books"

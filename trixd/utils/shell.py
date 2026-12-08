@@ -75,9 +75,10 @@ def _loggable(argv) -> list:
 
 
 def run(argv: list, timeout: int = DEFAULT_TIMEOUT, check: bool = False,
-        secret_input: str = "") -> Result:
+        secret_input: str = "", cwd: str = None) -> Result:
     """
     Run a command as an argument list. Never a shell string, always a timeout.
+    `cwd` is the directory the command stands in, the caller's own when not given.
 
     `secret_input` is written to the command's standard input instead of being passed as an
     argument, for a value that must not appear in /proc. The child is started in its own
@@ -91,7 +92,7 @@ def run(argv: list, timeout: int = DEFAULT_TIMEOUT, check: bool = False,
         done = subprocess.run([str(item) for item in argv], capture_output=True,
                               timeout=timeout, check=False,
                               input=secret_input.encode() if secret_input else None,
-                              start_new_session=bool(secret_input))
+                              start_new_session=bool(secret_input), cwd=cwd)
     except FileNotFoundError:
         raise BackendFailure(f"{argv[0]} is not installed") from None
     except subprocess.TimeoutExpired:

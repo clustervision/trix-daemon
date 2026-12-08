@@ -337,11 +337,16 @@ def preconditions(settings: dict, family: str, home: str) -> str:
     if missing:
         raise Failed(f"{' and '.join(missing)} not on PATH, and without them the books "
                      f"would chroot by hand")
+    playbook = toolchain(settings, "ansible-playbook")
     try:
-        shell.run([toolchain(settings, "ansible-playbook"), "--version"], timeout=PROBE_TIMEOUT)
+        # Where the book runs: ansible reads the configuration of the directory it stands in.
+        probe = shell.run([playbook, "--version"], timeout=PROBE_TIMEOUT, cwd=settings["books"])
     except BackendFailure as error:
         raise Failed(f"{error}: the trixd role installs TrinityX's ansible under "
                      f"{settings['python']}") from None
+    if not probe.ok:
+        raise Failed(f"{playbook} --version exited {probe.code}: "
+                     f"{probe.err or probe.out or 'it said nothing'}")
     return search
 
 

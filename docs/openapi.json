@@ -834,7 +834,7 @@
                 "type": "null"
               }
             ],
-            "description": "The sources, one to eight, from a caller that names them: http or https mirror URLs, file:// trees and local ISO files. One of them has to identify the distribution; the others are checked for agreement. For a Red Hat family record the sources may instead all be dnf repositories, directories holding repodata, taken as the list to build from; a repository on this controller's own disk is bound read-only in the image for the build. The release and arch are the record's. A source may not carry a user name or password. Luna sends none unless the operator names them, and the mirrors file, or the mirrors setting, then names them.\n",
+            "description": "The sources, one to eight, from a caller that names them: http or https mirror URLs, file:// trees and local ISO files. One of them has to identify the distribution; the others are checked for agreement. For a Red Hat family record the sources may instead all be dnf repositories, directories holding repodata, taken as the list to build from; a repository on this controller's own disk is bound read-only in the image for the build. The release and arch are the record's. A source may not carry a user name or password. Luna's create sends none, and the mirrors file, or the mirrors setting, then names them.\n",
             "examples": [
               [
                 "https://download.rockylinux.org/pub/rocky/9/",
@@ -5100,7 +5100,7 @@
                 }
               }
             },
-            "description": "A build of that name is running, or it is still being told to Luna, or the concurrency limit is reached; the message says which"
+            "description": "A build of that name is running, or it is still being told to Luna, or it ended and still has a mount below its job directory, or the concurrency limit is reached; the message says which"
           },
           "422": {
             "content": {
@@ -5211,7 +5211,7 @@
         "x-trixd-minimum": "reader"
       },
       "patch": {
-        "description": "Send any of the settings; those left out keep their value, and the next create\nuses them. rootus only, because every path is read or written and every command\nrun as root. A path has to be absolute, a count or a number of seconds at\nleast one, the builder books, stub or stub-fail, and every mirrors key\n`<distribution>/<osrelease>` or `<distribution>/<osrelease>/<architecture>` with a\nlist of sources as its value; the map sent replaces the one held.\n\n**Access:** rootus only: the account trixd.ini names, and the other controller of a pair",
+        "description": "Send any of the settings; those left out keep their value, and the next create\nuses them. rootus only, because every path is read or written and every command\nrun as root. A path has to be absolute, and `collections` may also be empty, a count or\na number of seconds at least one, the builder books, stub or stub-fail, and every mirrors\nkey `<distribution>/<osrelease>` or `<distribution>/<osrelease>/<architecture>` with a\nlist of sources as its value; the map sent replaces the one held.\n\n**Access:** rootus only: the account trixd.ini names, and the other controller of a pair",
         "operationId": "osimage_settings_patch_api_v1_osimage_settings_patch",
         "requestBody": {
           "content": {
@@ -5329,7 +5329,7 @@
     },
     "/api/v1/osimage/{name}": {
       "get": {
-        "description": "The build's state and phase, when it was written, started and finished, the pid of\nits process, the exit code and the reason once it ended, and the progress lines from `since`\non with `next` as the number to ask for next. Once the build ended the answer\ncarries `kernelversion`.\n\n**Access:** reader or above: reader, operator, manager and rootus",
+        "description": "The build's state and phase, when it was written, started and finished, the pid of\nits process, the exit code and the reason once it ended, and the progress lines from `since`\non with `next` as the number to ask for next. The phase is empty until the runner has\nstarted, then `prepare` until the books run, then the play they are in, then `contract`\nwhile the result is read from the tree. Once the runner recorded its result, which is\nbefore the state leaves running, the answer carries `kernelversion` and `client_version`.\n\n**Access:** reader or above: reader, operator, manager and rootus",
         "operationId": "osimage_show_get_api_v1_osimage__name__get",
         "parameters": [
           {
@@ -5494,7 +5494,7 @@
                 "schema": {}
               }
             },
-            "description": "The build, now cancelled"
+            "description": "The build, now cancelled, or failed or done when it ended while the cancel waited"
           },
           "401": {
             "content": {
