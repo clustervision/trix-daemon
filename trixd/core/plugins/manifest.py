@@ -35,7 +35,8 @@ import re
 from datetime import date
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, create_model, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, StrictFloat,
+                      StrictInt, create_model, model_validator)
 
 from trixd.common.constants import (HOOK_EVENT_PARTS, HTTP_VERBS, MINIMUMS,
                                    NODE_PATH_PARAMS, TOKEN_KIND_NODE, TOKEN_KIND_USER)
@@ -59,11 +60,14 @@ SERVES: tuple = ("", "json")
 UNDECLARED_SHOWN: int = 10
 UNDECLARED_NAME_LENGTH: int = 64
 
+# A body arrives as JSON, which has these types itself, so a number or a boolean is taken
+# as sent and never converted: true is not the integer 1, and "5" is not 5. A number still
+# takes an integer. A date has no JSON type of its own and is read from a string.
 TYPES: dict = {
     "string": str,
-    "integer": int,
-    "number": float,
-    "boolean": bool,
+    "integer": StrictInt,
+    "number": StrictFloat,
+    "boolean": StrictBool,
     "date": date,
     "object": dict,
     "array": list,
