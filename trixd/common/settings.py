@@ -39,7 +39,7 @@ from trixd.common.constants import (DEFAULT_MAX_BODY, DEFAULT_MAX_MESSAGE,
                                    DEFAULT_TOKEN_ALGORITHM, ROLES, TOKEN_ALGORITHM_SHARED,
                                    TOKEN_ALGORITHMS)
 
-# Inside the package, as luna.ini is; the wheel ships only trixd.ini.sample beside it.
+# Inside the package, as luna.ini is; the wheel ships only trixd.ini.example beside it.
 DEFAULT_CONFIG: str = "/trinity/local/trixd/daemon/config/trixd.ini"
 
 # Sections trixd.ini may still name that this daemon does not read. Named at startup as
@@ -308,7 +308,7 @@ def _unknown(parser: RawConfigParser, asked: set, path: str, found: list) -> Non
                 continue
             found.append("%s names [%s] %s, which trixd does not read; it is ignored "
                          "and the default is used, so check it against "
-                         "trixd.ini.sample" % (path, section, option.upper()))
+                         "trixd.ini.example" % (path, section, option.upper()))
 
 
 def load(path: str = "", found: list = None) -> Settings:

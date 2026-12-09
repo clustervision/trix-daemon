@@ -118,13 +118,13 @@ def test_the_readme_and_the_sample_name_every_shipped_plugin():
            if line.startswith("| `trixd/plugins/` |")]
     assert len(row) == 1, row
     listed = set(re.findall(r"[a-z0-9-]+", row[0].split("The plugins that ship:")[1]))
-    sample = _read("trixd/config/trixd.ini.sample").decode("utf-8")
+    sample = _read("trixd/config/trixd.ini.example").decode("utf-8")
     enabled = re.search(r"^ENABLED = (.*)$", sample.split("[PLUGINS]")[1], re.M).group(1)
     named = {name.strip() for name in enabled.split(",")}
 
     wrong = {"README, Plugins that ship": sorted(table ^ shipped),
              "README, the trixd/plugins/ row": sorted(shipped - listed),
-             "trixd.ini.sample, [PLUGINS] ENABLED": sorted(named ^ shipped)}
+             "trixd.ini.example, [PLUGINS] ENABLED": sorted(named ^ shipped)}
     assert not any(wrong.values()), wrong
 
 
@@ -208,6 +208,8 @@ def test_the_wheel_carries_every_file_the_daemon_ships(tmp_path):
     with zipfile.ZipFile(wheels[0]) as wheel:
         names = set(wheel.namelist())
         metadata = wheel.read(next(name for name in names if name.endswith(".dist-info/METADATA")))
+    assert "trixd/config/trixd.ini.example" in names, "the wheel carries no example ini"
+    assert not [name for name in names if name.endswith(".sample")], "a .sample in the wheel"
     assert not [name for name in tracked if name not in names], "left out of the wheel"
 
     with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as handle:

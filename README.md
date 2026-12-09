@@ -267,8 +267,8 @@ The daemon reads `/trinity/local/trixd/daemon/config/trixd.ini`, or the path giv
 `--config` or in `TRIXD_CONFIG`. The layout follows Luna's: `/trinity/local/trixd` holds
 only `daemon`, a link into the shared Python, as `/trinity/local/luna` does, and the
 configuration and the database (`daemon/var/trixd.db`) live inside it. Unlike `luna.ini`,
-`trixd.ini` is never in the wheel: the wheel ships `trixd.ini.sample`, which explains each
-key, so pip writes only the sample and an upgrade leaves the site's `trixd.ini` and its
+`trixd.ini` is never in the wheel: the wheel ships `trixd.ini.example`, which explains each
+key, so pip writes only the example and an upgrade leaves the site's `trixd.ini` and its
 database as they were. A `custom_plugins` folder appears beside `daemon` only when a site writes
 a plugin of its own. Unlike Luna's tree there is no `utils`: no tool reads a `trixd.ini`
 from there. A missing file, an unknown algorithm or an unreadable duration stops the daemon with
