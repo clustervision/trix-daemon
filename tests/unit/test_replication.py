@@ -1223,6 +1223,62 @@ def test_a_peer_cannot_name_a_role_this_daemon_does_not_grant(rig):
     assert held["ordinary"] == "manager", "a role this daemon does grant was not kept"
 
 
+def test_the_node_role_crosses_and_the_pair_agrees(rig, tmp_path):
+    """
+    The node account is made on one controller and has to be the node account on the other.
+    A merge that wrote the role down as none would leave the pair apart at the same version.
+    """
+    peer = _peer(tmp_path)
+    peer.add(models.Principal(name="trixd-node", role="node", origin="peer"))
+    peer.commit()
+    handle = database.session()
+    try:
+        tables.merge_table(handle, "principal", tables.export_table(peer, "principal"))
+        held = handle.scalar(select(models.Principal.role).where(
+            models.Principal.name == "trixd-node"))
+        assert held == "node", "the peer's node account arrived holding another role"
+        tables.merge_table(peer, "principal", tables.export_table(handle, "principal"))
+        assert tables.table_hash(handle, "principal") == tables.table_hash(peer, "principal")
+        again = tables.merge_table(handle, "principal", tables.export_table(peer, "principal"))
+        assert again == {"added": 0, "updated": 0, "conflicts": 0}
+    finally:
+        handle.close()
+        peer.close()
+
+
+def test_the_api_and_the_merge_agree_on_what_a_row_may_hold(rig, client, headers):
+    """
+    Two places decide which role a row may hold, the API and the merge, and a role only one
+    of them knows is a user that differs between the controllers of a pair. A group's role
+    is the ladder's alone. Read from the constants, so a role added later is asked too.
+    """
+    from trixd.common import constants
+    from trixd.common import settings as configuration
+
+    roles = sorted({value for name, value in vars(constants).items()
+                    if name.startswith("ROLE_")} | {"king"})
+    assert {"node", "rootus", "manager"} <= set(roles), roles
+    handle = database.session()
+    try:
+        for role in roles:
+            written = client.put(f"{API_PREFIX}/identity/users/api-{role}",
+                                 json={"role": role}, headers=headers).status_code == 200
+            tables.merge_table(handle, "principal", [
+                {"key": [f"peer-{role}"], "role": role, "password_digest": "", "enabled": True,
+                 "version": 2, "origin": "peer", "updated_at": "2026-10-07 10:00:00"}])
+            merged = handle.scalar(select(models.Principal.role).where(
+                models.Principal.name == f"peer-{role}")) == role
+            assert written == merged, f"the API and the merge disagree about {role}"
+            try:
+                configuration._group_roles(f"admins:{role}")
+                mapped = True
+            except ValueError:
+                mapped = False
+            assert mapped == (role in constants.ROLES), f"a group may be given {role}"
+    finally:
+        handle.close()
+
+
 def test_forgetting_a_declaration_that_is_already_a_marker_still_moves_it_on(rig):
     """
     The marker can be newer here than at a peer that still holds the row live, and the pair

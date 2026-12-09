@@ -31,7 +31,7 @@ __status__      = "Production"
 
 from trixd.common import logging as trixlog
 from trixd.common.settings import current as settings
-from trixd.common.constants import MINIMUMS, ROLE_NONE
+from trixd.common.constants import MINIMUMS, ROLE_NODE, ROLE_NONE
 
 LOGGER = trixlog.get("access")
 
@@ -72,4 +72,7 @@ def permits(who, minimum: str) -> tuple:
     held = getattr(who, "role", ROLE_NONE) or ROLE_NONE
     if who is not None and is_rootus(who.name):
         return True, held
+    # Not a rung: it is good for a node's token alone, which its own route decides.
+    if held == ROLE_NODE:
+        return False, held
     return rank(held) >= rank(minimum), held

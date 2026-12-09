@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from trixd.common import logging as trixlog
-from trixd.common.constants import ROLE_NONE, ROLES
+from trixd.common.constants import PRINCIPAL_ROLES, ROLE_NONE
 from trixd.core.render.engine import current as renders
 from trixd.core.security import principals
 from trixd.db import models
@@ -161,7 +161,7 @@ def _role_of(document: dict) -> str:
     a peer could write a value no route here accepts - and rootus outranks manager.
     """
     named = document.get("role", ROLE_NONE) or ROLE_NONE
-    if named in ROLES:
+    if named in PRINCIPAL_ROLES:
         return named
     LOGGER.warning("a peer named role %r for %s, which is not a role this daemon grants; "
                    "recorded as %s", named, document.get("key"), ROLE_NONE)
@@ -244,7 +244,7 @@ def _writable(table: str, document: dict) -> bool:
     a tie remade on every pass, with the same write and the same claim in the log each time.
     """
     return not (table == "principal"
-                and (document.get("role") or ROLE_NONE) not in ROLES)
+                and (document.get("role") or ROLE_NONE) not in PRINCIPAL_ROLES)
 
 
 def _newer(incoming: dict, row) -> bool:

@@ -85,6 +85,7 @@ TOKEN_KIND_NODE: str = "node"
 TOKEN_KIND_SERVICE: str = "service"
 # Where the ini account is known from: trixd.ini itself, never a source or a row.
 SOURCE_INI: str = "ini"
+SOURCE_LOCAL: str = "local"
 TOKEN_KINDS: tuple = (TOKEN_KIND_USER, TOKEN_KIND_NODE, TOKEN_KIND_SERVICE)
 # The path variables the gate will bind a node token to. A node endpoint whose path
 # carries none of them is refused at load, so this is read in two places and lives here.
@@ -101,6 +102,11 @@ ROLES: tuple = (ROLE_NONE, ROLE_READER, ROLE_OPERATOR, ROLE_MANAGER)
 # families. A route may declare it; a principal can never be given it.
 ROLE_ROOTUS: str = "rootus"
 MINIMUMS: tuple = ROLES + (ROLE_ROOTUS,)
+
+# Good for one exchange, a node's token, and for a user local to trixd alone. It is what a
+# row may hold and never a rung: no route's minimum and no group's role can name it.
+ROLE_NODE: str = "node"
+PRINCIPAL_ROLES: tuple = ROLES + (ROLE_NODE,)
 
 HTTP_VERBS: tuple = ("GET", "POST", "PATCH", "DELETE")
 

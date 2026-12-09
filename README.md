@@ -307,8 +307,9 @@ load is refused once, with the reason in the log, and what was serving keeps ser
 Clients get a `trixd.ini` of their own beside the `luna.ini` the installer writes for
 the alertx CLI, the On Demand apps and the node image. The Luna CLI and the luna2
 utilities get none: they talk to Luna only. Each names where the daemon answers and the
-ini account. Where each goes, and who can read it, is the installer's business: the
-`trinity/trixd` role in trinityx-combined.
+ini account; the node image's names the node account instead, see
+[Who may do what](#who-may-do-what). Where each goes, and who can read it, is the
+installer's business: the `trinity/trixd` role in trinityx-combined.
 
 ## Who may do what
 
@@ -322,9 +323,15 @@ plus rootus, which is the ini account and never a role a user can be given.
 | operator | that, and act: start, stop, restart, reload or query a catalogued service, and tell trixd of a change (`system/notify`, `system/bulk`) |
 | manager | that, and change configuration: rules, settings, a node's hardware rules, the service catalogue, users and roles up to manager, the cluster directory |
 | rootus | everything, and alone: plugin control, replication, and plugin settings that name a command or a path run as root |
+| node | not on the ladder: ask for a node's token (`POST /api/v1/auth/node/<node>`), nothing else; no sign-in for a token of its own, no user route, no `peercred` |
 
 There is no separate admin role: a manager administers trixd's users and the cluster
 directory. What stays with the ini account runs as root or crosses to the other controller.
+
+`node` does not mean "is a node": it means "may ask for a node's token", and it is what
+the installer gives the account a node image carries. It counts only for a user whose
+password trixd holds itself, and neither a route's `minimum` nor `[AUTH] GROUP_ROLES` can
+name it.
 
 Every user route names its minimum, and the gate compares it with the caller's role
 before the handler runs. A refusal is a 403 that says both, as in
@@ -347,6 +354,8 @@ def permits(who, minimum: str) -> tuple:
     held = getattr(who, "role", ROLE_NONE) or ROLE_NONE
     if who is not None and is_rootus(who.name):   # the trixd.ini account
         return True, held
+    if held == ROLE_NODE:                         # good for a node's token only
+        return False, held
     return rank(held) >= rank(minimum), held
 ```
 
