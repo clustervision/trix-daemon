@@ -22,12 +22,12 @@ The osimage plugin's routes, loaded into the rig through the real loader, with e
 command stubbed: no systemd, no ansible, no root and no image tree.
 """
 
-__author__      = "Sumit Sharma"
+__author__      = "Giovanni Lunardi"
 __copyright__   = "Copyright 2026, TrinityX [TRIX Daemon]"
 __license__     = "GPL"
 __version__     = "1.0"
-__maintainer__  = "Sumit Sharma"
-__email__       = "sumit.sharma@clustervision.com"
+__maintainer__  = "Giovanni Lunardi"
+__email__       = "giovanni.lunardi@clustervision.com"
 __status__      = "Production"
 
 import ast
@@ -1091,3 +1091,86 @@ def test_unplugging_the_plugin_takes_the_supervisor_with_it(rig, plugin):
     assert "osimage_jobs" not in triggers.states()
     client, headers, _ = plugin
     assert client.get(f"{API_PREFIX}/osimage", headers=headers).status_code == 404
+
+
+def _declared(path: str, verb: str) -> dict:
+    """
+    One endpoint of the shipped manifest.
+    """
+    return next(item for item in _manifest()["endpoints"]
+                if item["path"] == path and verb in item["methods"])
+
+
+def test_the_show_answer_carries_no_field_the_manifest_leaves_unsaid(plugin, tmp_path, monkeypatch,
+                                                                     sigterm_restored):
+    """
+    A reader of the manifest knows every field of a show answer: a running build answers
+    the fields of the response example, and what the runner adds once it recorded its
+    result is named in the description. The stub builder runs for real on the job the
+    create wrote.
+    """
+    client, headers, commands = plugin
+    stubbed = client.patch(f"{API_PREFIX}/osimage/settings", json={"builder": "stub"}, headers=headers)
+    assert stubbed.status_code == 200, stubbed.text
+    assert _create(client, headers, tmp_path).status_code == 200
+    declared = _declared("<name>", "GET")
+    example = declared["response"]["example"]
+    running = client.get(f"{API_PREFIX}/osimage/rocky9", headers=headers).json()
+    assert sorted(running) == sorted(example)
+    assert running["phase"] == ""
+
+    jobdir = jobs.path(str(tmp_path / "state"), "rocky9")
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(runner.mounts, "unmount_all", lambda path: [])
+    assert runner.Build(jobdir).run() == 0
+    assert jobs.read_json(jobdir, jobs.RESULT)["ok"] is True, "the stub build recorded no result"
+    recorded = client.get(f"{API_PREFIX}/osimage/rocky9", headers=headers).json()
+    assert recorded["state"] == "running", "a supervisor pass ended the job before the read"
+    assert sorted(set(recorded) - set(example)) == ["client_version", "kernelversion"]
+    assert (recorded["kernelversion"], recorded["client_version"]) == (runner.STUB_KERNEL, "")
+    unsaid = sorted(key for key in recorded
+                    if key not in example and f"`{key}`" not in declared["description"])
+    assert unsaid == [], f"a show answers fields the manifest does not name: {unsaid}"
+    assert f"`{recorded['phase']}`" in declared["description"], (
+        f"a show answered phase {recorded['phase']} and the manifest does not name it")
+
+
+def test_every_conflict_a_create_answers_is_named_in_the_manifest(plugin, tmp_path, monkeypatch):
+    """
+    A create of a name whose earlier build ended, was told to Luna, and still has a mount
+    below its job directory is a 409 of its own, and the manifest's 409 says so beside
+    the other causes.
+    """
+    client, headers, commands = plugin
+    assert _create(client, headers, tmp_path).status_code == 200
+    jobdir = jobs.path(str(tmp_path / "state"), "rocky9")
+    jobs.finish(jobdir, "failed", "interrupted")
+    jobs.update(jobdir, closing="closed")
+    monkeypatch.setattr(jobs.mounts, "targets_below",
+                        lambda where: [os.path.join(where, jobs.MOUNTS, "0")])
+    again = _create(client, headers, tmp_path)
+    assert again.status_code == 409, again.text
+    assert again.json()["message"] == ("a build named rocky9 is failed and still has a mount "
+                                       "below its directory")
+    said = _declared("create", "POST")["errors"][409]
+    assert "mount" in said, f"the manifest's 409 of a create names no mount: {said}"
+
+
+def test_the_state_a_cancel_can_answer_is_the_one_the_manifest_promises(plugin, tmp_path, children):
+    """
+    A cancel that meets the supervisor answers the state already recorded, and the
+    manifest's response says a cancel can answer that state.
+    """
+    client, headers, commands = plugin
+    assert _create(client, headers, tmp_path).status_code == 200
+    jobdir = jobs.path(str(tmp_path / "state"), "rocky9")
+    children.on_signal = lambda: jobs.finish(jobdir, "failed", "interrupted")
+    answer = client.post(f"{API_PREFIX}/osimage/rocky9/actions/cancel", headers=headers)
+    assert answer.status_code == 200, answer.text
+    declared = _declared("<name>/actions/cancel", "POST")
+    assert sorted(answer.json()) == sorted(declared["response"]["example"])
+    assert answer.json()["state"] == "failed"
+    promised = f"{declared['description']} {declared['response']['description']}"
+    assert answer.json()["state"] in promised, (
+        f"a cancel answered state {answer.json()['state']} and the manifest promises: "
+        f"{declared['response']['description']}")

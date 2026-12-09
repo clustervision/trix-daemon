@@ -34,12 +34,12 @@ book and writes nothing into the tree: it says a few lines and reports a kernel,
 chain around the build can be exercised.
 """
 
-__author__      = "Sumit Sharma"
+__author__      = "Giovanni Lunardi"
 __copyright__   = "Copyright 2026, TrinityX [TRIX Daemon]"
 __license__     = "GPL"
 __version__     = "1.0"
-__maintainer__  = "Sumit Sharma"
-__email__       = "sumit.sharma@clustervision.com"
+__maintainer__  = "Giovanni Lunardi"
+__email__       = "giovanni.lunardi@clustervision.com"
 __status__      = "Production"
 
 import fcntl
@@ -337,11 +337,16 @@ def preconditions(settings: dict, family: str, home: str) -> str:
     if missing:
         raise Failed(f"{' and '.join(missing)} not on PATH, and without them the books "
                      f"would chroot by hand")
+    playbook = toolchain(settings, "ansible-playbook")
     try:
-        shell.run([toolchain(settings, "ansible-playbook"), "--version"], timeout=PROBE_TIMEOUT)
+        # Where the book runs: ansible reads the configuration of the directory it stands in.
+        probe = shell.run([playbook, "--version"], timeout=PROBE_TIMEOUT, cwd=settings["books"])
     except BackendFailure as error:
         raise Failed(f"{error}: the trixd role installs TrinityX's ansible under "
                      f"{settings['python']}") from None
+    if not probe.ok:
+        raise Failed(f"{playbook} --version exited {probe.code}: "
+                     f"{probe.err or probe.out or 'it said nothing'}")
     return search
 
 
