@@ -37,7 +37,8 @@ from sqlalchemy.orm import Session
 
 from trixd.api.v1 import docs
 from trixd.common import logging as trixlog
-from trixd.common.constants import API_PREFIX, ROLE_OPERATOR, TOKEN_KIND_NODE
+from trixd.common.constants import (API_PREFIX, ROLE_NODE, ROLE_NONE, ROLE_OPERATOR,
+                                    SOURCE_LOCAL, TOKEN_KIND_NODE)
 from trixd.common.errors import Unauthenticated
 from trixd.common.settings import current as settings
 from trixd.core.security import access, audit, nodes, principals, tokens
@@ -104,6 +105,12 @@ def issue(body: Credentials = Body(openapi_examples=docs.example(
         LOGGER.warning("failed login for %s", body.username)
         audit.refused(body.username, "auth.token", detail="username or password")
         raise Unauthenticated("username or password is incorrect")
+    allowed, held = access.permits(who, ROLE_NONE)
+    if not allowed:
+        LOGGER.warning("login for %s refused: it holds %s", who.name, held)
+        audit.refused(who.name, "auth.token", detail=f"holds {held}")
+        # The same answer as a wrong password: the trail says which, the reply does not.
+        raise Unauthenticated("username or password is incorrect")
     audit.granted(who.name, "auth.token", detail=f"through {who.source}",
                   handle=handle)
     return Token(token=tokens.mint(who.name, expiry=settings().api.expiry, source=who.source))
@@ -167,9 +174,13 @@ def issue_node(node: str = Path(description="The node, as Luna names it",
     # controller - could become any node on both daemons. The daemon's own account passes
     # as rootus; anyone else needs a role that says they may act for a node.
     allowed, held = access.permits(who, ROLE_OPERATOR)
+    needs = ROLE_OPERATOR
+    if held == ROLE_NODE:
+        # The node account is a user of trixd's own: a directory's password never stands in.
+        allowed, needs = who.source == SOURCE_LOCAL, f"{SOURCE_LOCAL}, not {who.source}"
     if not allowed:
         LOGGER.warning("node token for %s refused: %s holds %s", node, who.name, held)
-        audit.refused(who.name, "auth.node", node, f"holds {held}, needs {ROLE_OPERATOR}")
+        audit.refused(who.name, "auth.node", node, f"holds {held}, needs {needs}")
         # The same answer as no credential at all: which of the two it was belongs in the
         # trail, not in a reply that would say whether the password was right.
         raise Unauthenticated("a measurement or a valid credential is required")

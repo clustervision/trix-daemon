@@ -39,7 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from trixd.common import logging as trixlog
-from trixd.common.constants import ROLE_NONE, SOURCE_INI
+from trixd.common.constants import ROLE_NODE, ROLE_NONE, SOURCE_INI
 from trixd.common.settings import current as settings
 from trixd.db import models
 from trixd.core.security import access, chain
@@ -282,6 +282,8 @@ def vouched(handle: Session, name: str, source: str) -> tuple:
     if not allowed:
         return None, f"PAM refused the account {name}: {said}"
     found = _adopt(handle, {"name": name}, source)
+    if found and found.role == ROLE_NODE:
+        return None, f"{name} holds {ROLE_NODE}, which is good for a node's token only"
     return (found, "") if found else (None, f"{name} is disabled")
 
 
@@ -291,7 +293,8 @@ def _role(name: str, held: str) -> str:
     operating-system groups, worked out on each resolve and never stored.
     """
     mapped = settings().auth.group_roles
-    if not mapped:
+    # No group lifts a node account: its name being an account here too must not matter.
+    if not mapped or held == ROLE_NODE:
         return held
     import grp
     import pwd

@@ -4534,7 +4534,7 @@
         "x-trixd-minimum": "manager"
       },
       "put": {
-        "description": "Creates the user when the name is new, and changes only what the body names when it is not: `role`, one of none, reader, operator and manager; `password`, kept here for the `local` source; `enabled`, false cutting the user's tokens at once. The change reaches tokens already issued, because the role is looked up on every request, and reaches the other controller of a pair. The ini account is set in `trixd.ini`, not here.\n\n**Access:** manager or above: manager and rootus",
+        "description": "Creates the user when the name is new, and changes only what the body names when it is not: `role`, one of none, reader, operator and manager, or node for an account that may only ask for a node's token; `password`, kept here for the `local` source; `enabled`, false cutting the user's tokens at once. The change reaches tokens already issued, because the role is looked up on every request, and reaches the other controller of a pair. The ini account is set in `trixd.ini`, not here.\n\n**Access:** manager or above: manager and rootus",
         "operationId": "put_user_api_v1_identity_users__name__put",
         "parameters": [
           {

@@ -1211,6 +1211,22 @@ def test_peercred_refuses_a_disabled_user(rig, tmp_path, monkeypatch):
     assert any("disabled" in detail for detail in _refusals("carol")), _refusals("carol")
 
 
+def test_peercred_refuses_the_node_account(rig, tmp_path, monkeypatch):
+    """
+    The node role signs nobody in, so an operating-system account of the same name gets no
+    token through the socket either.
+    """
+    handle = database.session()
+    try:
+        handle.add(models.Principal(name="carol", role="node"))
+        handle.commit()
+    finally:
+        handle.close()
+    status, body = _peercred(monkeypatch, tmp_path)
+    assert status == 401 and "token" not in body, (status, body)
+    assert any("holds node" in detail for detail in _refusals("carol")), _refusals("carol")
+
+
 def test_peercred_serves_the_token_path_alone(rig, tmp_path, monkeypatch):
     """
     Nothing else of the API is reachable on the socket.
@@ -1272,6 +1288,33 @@ def test_group_roles_give_the_higher_role_and_never_store_it(rig, monkeypatch):
         principals.row_for(handle, "carol").role = "manager"
         handle.commit()
         assert principals.resolve(handle, "carol").role == "manager"
+    finally:
+        handle.close()
+
+
+def test_group_roles_never_lift_the_node_account(rig, monkeypatch):
+    """
+    The node role is confined on purpose, so an operating-system account of the same name
+    in a mapped group stays what its row says.
+    """
+    from trixd.core.security import principals
+
+    handle = database.session()
+    try:
+        handle.add(models.Principal(name="carol", role="node"))
+        handle.commit()
+    finally:
+        handle.close()
+    monkeypatch.setitem(configuration.current().auth.__dict__, "group_roles",
+                        {"admins": "manager"})
+    monkeypatch.setitem(sys.modules, "pwd", SimpleNamespace(
+        getpwnam=lambda name: SimpleNamespace(pw_name=name, pw_uid=1500, pw_gid=100)))
+    monkeypatch.setitem(sys.modules, "grp", SimpleNamespace(
+        getgrnam=lambda group: SimpleNamespace(gr_gid=500)))
+    monkeypatch.setattr(os, "getgrouplist", lambda name, gid: [gid, 500])
+    handle = database.session()
+    try:
+        assert principals.resolve(handle, "carol").role == "node"
     finally:
         handle.close()
 

@@ -731,6 +731,122 @@ def test_a_known_user_is_not_enough_to_become_a_node(rig, client, headers, monke
                        ).status_code == 201, "the daemon's own account was refused"
 
 
+def _luna_knowing_every_node(monkeypatch, measurement: str = "") -> None:
+    """
+    A Luna that knows any node asked for, and enforces security when it holds a measurement.
+    """
+    from types import SimpleNamespace
+
+    from trixd.api.v1 import auth as auth_routes
+
+    luna = SimpleNamespace(node=lambda name: {"name": name, "tpm_sha256": measurement},
+                           enforcing_security=lambda: bool(measurement))
+    monkeypatch.setattr(auth_routes.nodes, "current", lambda: luna)
+
+
+def _node_account(name: str = "trixd-node", password: str = "a long passphrase") -> dict:
+    """
+    A local user holding the node role, written as a row so that no route has to accept
+    it first. Gives the credential a node would present.
+    """
+    from trixd.core.security import principals
+    from trixd.db import engine as database
+    from trixd.db import models
+
+    handle = database.session()
+    try:
+        handle.add(models.Principal(name=name, role="node",
+                                    password_digest=principals.hash_password(password)))
+        handle.commit()
+    finally:
+        handle.close()
+    principals.CACHE.clear()
+    return {"username": name, "password": password}
+
+
+def _trail(principal: str, action: str) -> list:
+    """
+    What the audit trail holds for one principal and one action: outcome and detail.
+    """
+    return [(row["outcome"], row["detail"]) for row in audit.read(principal=principal)
+            if row["action"] == action]
+
+
+def test_the_node_account_gets_a_node_token(rig, client, monkeypatch):
+    """
+    The node role is good for a node's token: the same token the ini account was given,
+    confined to the node asked for, and granted in the trail under the account's own name.
+    """
+    _luna_knowing_every_node(monkeypatch)
+    answer = client.post(f"{API_PREFIX}/auth/node/node001", json=_node_account())
+    assert answer.status_code == 201, answer.text
+    claims = jwt.decode(answer.json()["token"], SHARED_SECRET, algorithms=["HS256"])
+    assert (claims["kind"], claims["scope"], claims["node"]) == ("node", "provision", "node001")
+    assert ("granted", "on a credential") in _trail("trixd-node", "auth.node")
+
+
+def test_the_node_account_is_refused_a_token_of_its_own(rig, client):
+    """
+    The node role signs nobody in: the right password gets the answer a wrong one gets,
+    and the trail says it was the role.
+    """
+    answer = client.post(f"{API_PREFIX}/auth/token", json=_node_account())
+    assert answer.status_code == 401, answer.text
+    assert ("refused", "holds node") in _trail("trixd-node", "auth.token")
+
+
+def test_a_user_token_naming_the_node_account_reaches_no_user_route(rig, client):
+    """
+    A token for the node account, however it came to exist, is refused where any signed-in
+    user is admitted: the role reaches no minimum, none included.
+    """
+    _node_account()
+    minted = tokens.mint("trixd-node")
+    answer = client.get(f"{API_PREFIX}/auth/whoami", headers={"x-access-tokens": minted})
+    assert answer.status_code == 403, answer.text
+    refused = [row["detail"] for row in audit.read(principal="trixd-node", outcome="refused")]
+    assert "needs none, holds node" in refused, refused
+
+
+def test_a_user_can_be_given_the_node_role(rig, client, headers):
+    """
+    The role is one the API may write, which is how the installer makes the node account.
+    """
+    made = client.put(f"{API_PREFIX}/identity/users/trixd-node", headers=headers,
+                      json={"role": "node", "password": "a long passphrase"})
+    assert made.status_code == 200, made.text
+    listed = client.get(f"{API_PREFIX}/identity/users", headers=headers).json()["users"]
+    assert {"name": "trixd-node", "role": "node", "enabled": True, "local": True} in listed
+
+
+def test_the_node_account_counts_for_a_local_user_only(rig, client, monkeypatch):
+    """
+    A row holding the node role whose password a directory checked is not the node account:
+    the role is refused unless trixd's own source verified it, and the trail names the source.
+    """
+    from trixd.core.security import principals
+
+    _luna_knowing_every_node(monkeypatch)
+    credential = _node_account()
+    monkeypatch.setattr(principals.chain, "authenticate",
+                        lambda handle, name, password: ({"name": name}, "pam"))
+    answer = client.post(f"{API_PREFIX}/auth/node/node001", json=credential)
+    assert answer.status_code == 401, answer.text
+    assert ("refused", "holds node, needs local, not pam") in _trail("trixd-node", "auth.node")
+
+
+def test_the_node_account_opens_nothing_when_security_is_on(rig, client, monkeypatch):
+    """
+    With the cluster enforcing a measurement the node account's credential is not read at
+    all, and the measurement still opens the door.
+    """
+    _luna_knowing_every_node(monkeypatch, measurement="abc123")
+    assert client.post(f"{API_PREFIX}/auth/node/node001",
+                       json=_node_account()).status_code == 401
+    assert client.post(f"{API_PREFIX}/auth/node/node001",
+                       json={"tpm_sha256": "abc123"}).status_code == 201
+
+
 def test_a_measurement_that_is_not_ascii_is_refused_rather_than_crashing(rig, client,
                                                                            monkeypatch):
     """

@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from trixd.api.v1 import docs
 from trixd.common import logging as trixlog
-from trixd.common.constants import API_PREFIX, ROLE_MANAGER, ROLE_ROOTUS, ROLES
+from trixd.common.constants import API_PREFIX, PRINCIPAL_ROLES, ROLE_MANAGER, ROLE_ROOTUS
 from trixd.common.errors import BadRequest, NotFound
 from trixd.common.settings import current as settings
 from trixd.core.security import access, audit, principals
@@ -81,10 +81,10 @@ def _named(name: str) -> str:
 
 def _ladder(role: str) -> str:
     """
-    A role must be on the ladder; anything else would sit at the bottom silently.
+    A role must be on the ladder, or node; anything else would sit at the bottom silently.
     """
-    if role not in ROLES:
-        raise BadRequest(f"{role} is not one of {', '.join(ROLES)}")
+    if role not in PRINCIPAL_ROLES:
+        raise BadRequest(f"{role} is not one of {', '.join(PRINCIPAL_ROLES)}")
     return role
 
 
@@ -122,7 +122,8 @@ def list_users(handle: Session = Depends(scoped),
 @router.put("/users/{name}", summary="Give a user a role, a password, or both",
             description=(
                 "Creates the user when the name is new, and changes only what the body "
-                "names when it is not: `role`, one of none, reader, operator and manager; "
+                "names when it is not: `role`, one of none, reader, operator and manager, or "
+                "node for an account that may only ask for a node's token; "
                 "`password`, kept here for the `local` source; `enabled`, false cutting the "
                 "user's tokens at once. The change reaches tokens already issued, because "
                 "the role is looked up on every request, and reaches the other controller "
