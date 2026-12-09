@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from trixd.api.v1 import docs
 from trixd.common import logging as trixlog
-from trixd.common.constants import API_PREFIX, PRINCIPAL_ROLES, ROLE_MANAGER, ROLE_ROOTUS
+from trixd.common.constants import API_PREFIX, PRINCIPAL_ROLES, ROLE_MANAGER, ROLE_NONE, ROLE_ROOTUS
 from trixd.common.errors import BadRequest, NotFound
 from trixd.common.settings import current as settings
 from trixd.core.security import access, audit, principals
@@ -53,7 +53,8 @@ router = APIRouter(prefix=f"{API_PREFIX}/identity", tags=["identity"])
 WRITE: str = "identity.write"
 
 # What the document shows for a user.
-USER_EXAMPLE: dict = {"name": "alice", "role": "reader", "enabled": True, "local": True}
+USER_EXAMPLE: dict = {"name": "alice", "role": "reader", "effective": "manager", "enabled": True,
+                      "local": True}
 
 
 class UserIn(BaseModel):
@@ -92,30 +93,41 @@ def _shown(row: models.Principal) -> dict:
     """
     A user as the API shows it: whether it has a password here, never the password.
     """
-    return {"name": row.name, "role": row.role, "enabled": row.enabled,
-            "local": bool(row.password_digest)}
+    return {"name": row.name, "role": row.role,
+            "effective": principals.applied_role(row.name, row.role),
+            "enabled": row.enabled, "local": bool(row.password_digest)}
 
 
 @router.get("/users", summary="Every user and the role each holds",
             description=(
-                "The ini account first, shown as rootus, then every stored user. `local` "
-                "says whether trixd holds a password for the user; one who signs in through "
-                "PAM or LDAP has none here. Anyone without a row holds role `none`."),
+                "The ini account first, shown as rootus, then every stored user, then every "
+                "member of a GROUP_ROLES group who has no row yet. `role` is the role stored "
+                "here; `effective` is the one trixd applies, the higher of that and the role "
+                "GROUP_ROLES gives the person's groups. `local` says whether trixd holds a "
+                "password for the user; one who signs in through PAM or LDAP has none here. "
+                "Anyone else holds role `none`."),
             responses=docs.answers({"users": [{"name": "trixd", "role": "rootus",
-                                               "enabled": True, "local": False},
+                                               "effective": "rootus", "enabled": True,
+                                               "local": False},
                                               USER_EXAMPLE]}, "Every user"))
 def list_users(handle: Session = Depends(scoped),
                caller: Caller = Depends(guard(ROLE_MANAGER))) -> dict:
     """
-    The ini account first, then every live row; anyone without a row is none.
+    The ini account first, then every live row, then the GROUP_ROLES members without one.
     """
     rows = handle.scalars(select(models.Principal)
                           .where(models.Principal.deleted.is_(False))
                           .order_by(models.Principal.name)).all()
-    users = [{"name": settings().api.username, "role": ROLE_ROOTUS, "enabled": True,
-              "local": False}]
+    users = [{"name": settings().api.username, "role": ROLE_ROOTUS, "effective": ROLE_ROOTUS,
+              "enabled": True, "local": False}]
     # A row left under the ini name by an older release is not a user: skip it.
     users += [_shown(row) for row in rows if not access.is_rootus(row.name)]
+    stored = {row.name for row in rows}
+    users += [{"name": name, "role": ROLE_NONE,
+               "effective": principals.applied_role(name, ROLE_NONE),
+               "enabled": True, "local": False}
+              for name in principals.group_role_holders()
+              if name not in stored and not access.is_rootus(name)]
     return {"users": users}
 
 

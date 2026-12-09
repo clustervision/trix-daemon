@@ -1319,6 +1319,37 @@ def test_group_roles_never_lift_the_node_account(rig, monkeypatch):
         handle.close()
 
 
+def test_the_users_list_shows_the_role_trixd_applies(rig, client, headers, monkeypatch):
+    """
+    The stored role beside the one trixd applies, and a group member who never signed in
+    listed too, so nobody who holds manager through a group shows as none.
+    """
+    handle = database.session()
+    try:
+        handle.add(models.Principal(name="carol", role="none"))
+        handle.add(models.Principal(name="dave", role="reader"))
+        handle.commit()
+    finally:
+        handle.close()
+    admins = ["carol", "erin"]
+    monkeypatch.setitem(configuration.current().auth.__dict__, "group_roles",
+                        {"admins": "manager"})
+    monkeypatch.setitem(sys.modules, "pwd", SimpleNamespace(
+        getpwnam=lambda name: SimpleNamespace(pw_name=name, pw_uid=1500, pw_gid=100)))
+    monkeypatch.setitem(sys.modules, "grp", SimpleNamespace(
+        getgrnam=lambda group: SimpleNamespace(gr_gid=500, gr_mem=admins)))
+    monkeypatch.setattr(os, "getgrouplist",
+                        lambda name, gid: [gid, 500] if name in admins else [gid])
+    answer = client.get("/api/v1/identity/users", headers=headers)
+    assert answer.status_code == 200, answer.text
+    listed = {user["name"]: user for user in answer.json()["users"]}
+    assert (listed["carol"]["role"], listed["carol"]["effective"]) == ("none", "manager")
+    assert (listed["dave"]["role"], listed["dave"]["effective"]) == ("reader", "reader")
+    assert listed["erin"] == {"name": "erin", "role": "none", "effective": "manager",
+                              "enabled": True, "local": False}
+    assert listed["tester"]["effective"] == "rootus"
+
+
 def test_group_roles_are_read_and_a_role_off_the_ladder_stops_the_daemon(tmp_path):
     """
     GROUP_ROLES maps a group to a rung; rootus is not a rung and no typo is a guess.

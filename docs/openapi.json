@@ -4349,7 +4349,7 @@
     },
     "/api/v1/identity/users": {
       "get": {
-        "description": "The ini account first, shown as rootus, then every stored user. `local` says whether trixd holds a password for the user; one who signs in through PAM or LDAP has none here. Anyone without a row holds role `none`.\n\n**Access:** manager or above: manager and rootus",
+        "description": "The ini account first, shown as rootus, then every stored user, then every member of a GROUP_ROLES group who has no row yet. `role` is the role stored here; `effective` is the one trixd applies, the higher of that and the role GROUP_ROLES gives the person's groups. `local` says whether trixd holds a password for the user; one who signs in through PAM or LDAP has none here. Anyone else holds role `none`.\n\n**Access:** manager or above: manager and rootus",
         "operationId": "list_users_api_v1_identity_users_get",
         "responses": {
           "200": {
@@ -4358,12 +4358,14 @@
                 "example": {
                   "users": [
                     {
+                      "effective": "rootus",
                       "enabled": true,
                       "local": false,
                       "name": "trixd",
                       "role": "rootus"
                     },
                     {
+                      "effective": "manager",
                       "enabled": true,
                       "local": true,
                       "name": "alice",
@@ -4577,6 +4579,7 @@
             "content": {
               "application/json": {
                 "example": {
+                  "effective": "manager",
                   "enabled": true,
                   "local": true,
                   "name": "alice",

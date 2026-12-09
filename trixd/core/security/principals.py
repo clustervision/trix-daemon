@@ -198,7 +198,7 @@ def resolve(handle: Session, name: str) -> Resolved:
         LOGGER.warning("%s is disabled here, so the token is refused", name)
         return None
     found = Resolved(identity.get("name") or name, source,
-                     _role(name, row.role if row is not None else ROLE_NONE))
+                     applied_role(name, row.role if row is not None else ROLE_NONE))
     CACHE.put(f"user:{name}", found)
     return found
 
@@ -258,7 +258,7 @@ def _adopt(handle: Session, identity: dict, source: str) -> Resolved:
         LOGGER.warning("%s is disabled here, whatever %s says", name, source)
         return None
 
-    found = Resolved(name, source, _role(name, row.role))
+    found = Resolved(name, source, applied_role(name, row.role))
     CACHE.put(f"user:{name}", found)
     return found
 
@@ -287,7 +287,7 @@ def vouched(handle: Session, name: str, source: str) -> tuple:
     return (found, "") if found else (None, f"{name} is disabled")
 
 
-def _role(name: str, held: str) -> str:
+def applied_role(name: str, held: str) -> str:
     """
     The higher of the role held here and the one [AUTH] GROUP_ROLES gives the person's
     operating-system groups, worked out on each resolve and never stored.
@@ -310,3 +310,23 @@ def _role(name: str, held: str) -> str:
         except KeyError:
             LOGGER.warning("[AUTH] GROUP_ROLES names %s, which is not a group here", group)
     return held
+
+
+def group_role_holders() -> list:
+    """
+    The people [AUTH] GROUP_ROLES groups list as members, so a role they hold through a
+    group shows before they first sign in. Someone in such a group only as their primary
+    group is not listed there, and shows once they have a row.
+    """
+    mapped = settings().auth.group_roles
+    if not mapped:
+        return []
+    import grp
+
+    names = set()
+    for group in mapped:
+        try:
+            names.update(grp.getgrnam(group).gr_mem)
+        except KeyError:
+            LOGGER.warning("[AUTH] GROUP_ROLES names %s, which is not a group here", group)
+    return sorted(names)
