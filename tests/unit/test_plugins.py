@@ -4089,6 +4089,32 @@ def test_a_timeout_sent_to_the_route_is_not_quietly_dropped(rig, tmp_path, monke
         f"the timeout never reached the handler: {answer['fields']}"
 
 
+def test_a_port_sent_as_a_boolean_is_refused_by_the_route(rig, tmp_path, monkeypatch):
+    """
+    Over HTTP, because the conversion happened in front of the handler: true became port 1,
+    the handler's own check saw a valid port, and every node got a target on it.
+    """
+    from starlette.testclient import TestClient
+    from trixd.core.plugins import loader
+
+    _prometheus_rig(tmp_path, monkeypatch, {})
+    assert loader.load(rig, "prometheus").state == "loaded"
+    client = TestClient(rig)
+    token = client.post(f"{API_PREFIX}/auth/token",
+                        json={"username": "tester", "password": "secret"})
+    assert token.status_code == 201, token.text
+    headers = {"x-access-tokens": token.json()["token"]}
+    route = f"{API_PREFIX}/prometheus/exporters/probe"
+
+    answer = client.patch(route, headers=headers, json={"port": True})
+
+    assert answer.status_code == 422, answer.text
+    assert [error["loc"] for error in answer.json()["detail"]] == [["body", "port"]], answer.text
+    assert "probe" not in client.get(f"{API_PREFIX}/prometheus/exporters",
+                                     headers=headers).text
+    assert client.patch(route, headers=headers, json={"port": 14200}).status_code == 200
+
+
 def test_a_duration_that_is_not_one_is_refused_on_both_routes(rig, tmp_path, monkeypatch):
     """
     A bare number is not a duration: Prometheus's own parser rejects __scrape_interval__ and

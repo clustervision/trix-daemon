@@ -38,6 +38,7 @@ import re
 
 import pytest
 import yaml
+from pydantic import ValidationError
 from starlette.testclient import TestClient
 
 import trixd
@@ -918,3 +919,90 @@ def test_the_published_schema_agrees_with_the_models():
         assert apart == {}, (where, apart)
     # One constant behind the name: the schema, the scaffold and the loader's warning.
     assert found["properties/plugin"] == PLUGIN_NAME_PATTERN == scaffold.NAME_RULE.pattern
+
+
+# One value of each type JSON has, and the ones a declared type must refuse. A number takes
+# an integer, and a date is read from text, so those are the two that are not listed.
+JSON_VALUES = {"string": "1", "integer": 1, "number": 1.5, "boolean": True,
+               "object": {"a": 1}, "array": ["a"]}
+WRONG_TYPES = {
+    "string": ("integer", "number", "boolean", "object", "array"),
+    "integer": ("string", "number", "boolean", "object", "array"),
+    "number": ("string", "boolean", "object", "array"),
+    "boolean": ("string", "integer", "number", "object", "array"),
+    "date": ("boolean", "object", "array"),
+    "object": ("string", "integer", "number", "boolean", "array"),
+    "array": ("string", "integer", "number", "boolean", "object"),
+}
+RIGHT_VALUES = {"string": ("1",), "integer": (1,), "number": (1, 1.5),
+                "boolean": (True, False), "date": ("2026-12-09",), "object": ({"a": 1},),
+                "array": (["a"],)}
+
+
+def _refuses(model, field: str, value) -> bool:
+    """
+    Whether the model refuses this value, and names this field as the reason.
+    """
+    try:
+        model.model_validate({field: value})
+    except ValidationError as refused:
+        return any(error["loc"][:1] == (field,) for error in refused.errors())
+    return False
+
+
+def _converted(model, field: str, rule: dict) -> list:
+    """
+    The JSON types this field takes although its declared type is another one.
+    """
+    kind = str(rule.get("type", "string"))
+    taken = [wrong for wrong in WRONG_TYPES[kind]
+             if not _refuses(model, field, JSON_VALUES[wrong])]
+    if kind == "array":
+        taken += [f"array of {wrong}" for wrong in WRONG_TYPES[str(rule.get("items", "string"))]
+                  if not _refuses(model, field, [JSON_VALUES[wrong]])]
+    return taken
+
+
+def test_a_declared_type_takes_its_own_json_type_and_no_other():
+    """
+    A body is JSON, so a value of another type is a mistake to refuse rather than something
+    to convert: true stored as the integer 1 answers 200 and does what nobody asked for.
+    """
+    assert set(WRONG_TYPES) == set(RIGHT_VALUES) == set(manifests.TYPES), \
+        set(WRONG_TYPES) ^ set(manifests.TYPES)
+    fields = {}
+    for kind in manifests.TYPES:
+        fields[kind] = {"type": kind, "optional": True}
+        fields[f"{kind}_list"] = {"type": "array", "items": kind, "optional": True}
+    model = manifests.build_models(
+        manifests.parse(KEEPER_MANIFEST | {"schemas": {"shape": fields}}))["shape"]
+
+    for kind in manifests.TYPES:
+        for value in RIGHT_VALUES[kind]:
+            assert not _refuses(model, kind, value), (kind, value)
+            assert not _refuses(model, f"{kind}_list", [value]), (kind, value)
+    converted = {field: _converted(model, field, rule) for field, rule in fields.items()}
+    assert not any(converted.values()), \
+        {field: wrong for field, wrong in converted.items() if wrong}
+
+
+def test_no_shipped_schema_field_converts_a_value_of_another_type():
+    """
+    Read from every shipped manifest rather than from a list of fields: a port, a uid or a
+    force flag sent as the wrong type is refused, and a field added later is held to it too.
+    """
+    kinds, converted = set(), {}
+    for path in SHIPPED:
+        with open(os.path.join(path, "manifest.yaml"), "r", encoding="utf-8") as handle:
+            parsed = manifests.parse(yaml.safe_load(handle))
+        models = manifests.build_models(parsed)
+        for schema, fields in parsed.schemas.items():
+            for field, rule in (fields or {}).items():
+                rule = rule or {}
+                kinds.add(str(rule.get("type", "string")))
+                wrong = _converted(models[schema], field, rule)
+                if wrong:
+                    converted[f"{parsed.plugin} {schema} {field}"] = wrong
+    assert {"integer", "boolean", "string"} <= kinds, \
+        f"the shipped schemas declare only {sorted(kinds)}, so this proves too little"
+    assert converted == {}, converted
