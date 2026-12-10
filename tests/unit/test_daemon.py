@@ -2518,10 +2518,10 @@ def test_a_key_the_daemon_does_not_read_is_named_one_by_one(tmp_path):
 
 def test_the_shipped_sample_names_no_key_the_daemon_does_not_read():
     """
-    Loading trixd.ini.sample must say nothing: a key the sample explains and the daemon
+    Loading trixd.ini.example must say nothing: a key the sample explains and the daemon
     never asks for is either a stale sample or a setting that was dropped.
     """
-    sample = os.path.join(os.path.dirname(trixd.__file__), "config", "trixd.ini.sample")
+    sample = os.path.join(os.path.dirname(trixd.__file__), "config", "trixd.ini.example")
     said = "\n".join(configuration.load(sample).warnings)
     assert "does not read" not in said, said
 
@@ -2532,7 +2532,7 @@ def test_every_setting_the_daemon_reads_is_explained_in_the_shipped_sample(monke
     this is derived from the settings definitions rather than from a list beside them: a
     setting added to load() fails here until the sample names it too.
     """
-    sample = os.path.join(os.path.dirname(trixd.__file__), "config", "trixd.ini.sample")
+    sample = os.path.join(os.path.dirname(trixd.__file__), "config", "trixd.ini.example")
     shipped = configuration.RawConfigParser()
     shipped.read(sample)
     documented = {(name, option) for name in shipped.sections()
@@ -2550,9 +2550,9 @@ def test_every_setting_the_daemon_reads_is_explained_in_the_shipped_sample(monke
 
     skipped = set(getattr(configuration, "IGNORED_SECTIONS", ()))
     assert not sections - skipped - set(shipped.sections()), \
-        "the daemon reads a section trixd.ini.sample does not carry"
+        "the daemon reads a section trixd.ini.example does not carry"
     assert not options - documented, \
-        "the daemon reads a key trixd.ini.sample does not explain"
+        "the daemon reads a key trixd.ini.example does not explain"
 
 
 def test_no_setting_this_daemon_reads_names_luna():

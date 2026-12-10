@@ -14,8 +14,8 @@
 ; You should have received a copy of the GNU General Public License
 ; along with this program.  If not, see <https://www.gnu.org/licenses/>
 
-; A sample. trixd reads trixd.ini beside it, which the installer writes; the wheel ships
-; only this sample, so an upgrade never replaces a site's trixd.ini.
+; An example. trixd reads trixd.ini beside it, which the installer writes; the wheel ships
+; only this example, so an upgrade never replaces a site's trixd.ini.
 
 [LOGGER]
 LEVEL = info
