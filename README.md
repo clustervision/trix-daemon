@@ -364,10 +364,12 @@ token is verified and the caller is resolved. An unknown role ranks as none.
 
 Users are managed by a manager or rootus with `GET /api/v1/identity/users`,
 `PUT /api/v1/identity/users/<name>` (create, or change the role, password or whether
-the user is enabled) and `DELETE`. A change applies to tokens already handed out:
-the role is looked up on each request, through a cache of `[AUTH] CACHE` seconds
-(60 by default) that a change clears at once, on this controller and, when the
-change arrives there, on the other.
+the user is enabled) and `DELETE`. The listing shows each user's stored `role` beside
+`effective`, the role trixd applies: the higher of the stored one and what
+`[AUTH] GROUP_ROLES` gives, or none for a disabled user. A change applies to tokens
+already handed out: the role is looked up on each request, through a cache of
+`[AUTH] CACHE` seconds (60 by default) that a change clears at once, on this
+controller and, when the change arrives there, on the other.
 
 Signing in: the ini account is checked against `trixd.ini` and nothing else.
 Anyone else is tried against the sources in `[AUTH] CHAIN` in order, and the first
@@ -388,7 +390,8 @@ audit trail.
 `[AUTH] GROUP_ROLES = admins:manager` gives a member of an operating-system group that
 role when it is higher than the role they hold, for any user whose name is an
 operating-system account. It is worked out on each lookup and never stored, so leaving
-the group takes it away within `[AUTH] CACHE`.
+the group takes it away within `[AUTH] CACHE`. A member the group lists who could sign
+in is in the users listing before their first sign-in, with the role the group gives.
 
 ## Tokens
 
