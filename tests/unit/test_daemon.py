@@ -816,7 +816,8 @@ def test_a_user_can_be_given_the_node_role(rig, client, headers):
                       json={"role": "node", "password": "a long passphrase"})
     assert made.status_code == 200, made.text
     listed = client.get(f"{API_PREFIX}/identity/users", headers=headers).json()["users"]
-    assert {"name": "trixd-node", "role": "node", "enabled": True, "local": True} in listed
+    assert {"name": "trixd-node", "role": "node", "effective": "node", "enabled": True,
+            "local": True} in listed
 
 
 def test_the_node_account_counts_for_a_local_user_only(rig, client, monkeypatch):
@@ -1208,7 +1209,8 @@ def test_a_role_is_set_and_changed_over_the_api(rig, client, headers):
     """
     carol = _principal(client, headers, "carol", "operator")
     listed = client.get(f"{API_PREFIX}/identity/users", headers=headers).json()["users"]
-    assert {"name": "carol", "role": "operator", "enabled": True, "local": True} in listed
+    assert {"name": "carol", "role": "operator", "effective": "operator", "enabled": True,
+            "local": True} in listed
     assert client.put(f"{API_PREFIX}/identity/users/carol", json={"role": "manager"},
                       headers=headers).status_code == 200
     assert client.get(f"{API_PREFIX}/auth/whoami", headers=carol).json()["role"] == "manager"

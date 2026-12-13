@@ -1319,6 +1319,91 @@ def test_group_roles_never_lift_the_node_account(rig, monkeypatch):
         handle.close()
 
 
+def _mapped_group(monkeypatch, members, accounts):
+    """
+    An admins group mapped to manager, beside a mapped group that does not exist, over
+    accounts given as uid and shell. Answers the group lookups made and the warnings said.
+    """
+    from trixd.core.security import principals
+    from trixd.core.security.sources import pam as pam_source
+
+    asked, said = [], []
+
+    def getpwnam(name):
+        uid, shell = accounts[name]
+        return SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=100, pw_shell=shell)
+
+    def getgrnam(group):
+        asked.append(group)
+        if group != "admins":
+            raise KeyError(group)
+        return SimpleNamespace(gr_gid=500, gr_mem=members)
+
+    monkeypatch.setitem(configuration.current().auth.__dict__, "group_roles",
+                        {"admins": "manager", "gone": "operator"})
+    monkeypatch.setitem(sys.modules, "pwd", SimpleNamespace(getpwnam=getpwnam))
+    monkeypatch.setitem(sys.modules, "grp", SimpleNamespace(getgrnam=getgrnam))
+    # The listing asks the PAM source who could sign in and never starts a conversation.
+    monkeypatch.setitem(sys.modules, "pam", SimpleNamespace())
+    monkeypatch.setattr(os, "getgrouplist",
+                        lambda name, gid: [gid, 500] if name in members else [gid])
+    monkeypatch.setattr(pam_source.Source, "_uid_min", lambda self: 1000)
+    monkeypatch.setattr(principals.LOGGER, "warning",
+                        lambda text, *args: said.append(text % args))
+    return asked, said
+
+
+def test_the_users_list_shows_the_role_trixd_applies(rig, client, headers, monkeypatch):
+    """
+    The stored role beside the one trixd applies, and a group member who never signed in
+    listed too, so nobody who holds manager through a group shows as none. Nobody is
+    listed twice, nobody who could not sign in is listed, and the groups are read once.
+    """
+    handle = database.session()
+    try:
+        handle.add(models.Principal(name="carol", role="none"))
+        handle.add(models.Principal(name="dave", role="reader"))
+        handle.commit()
+    finally:
+        handle.close()
+    login = (1500, "/bin/bash")
+    asked, said = _mapped_group(
+        monkeypatch, ["carol", "erin", "tester", "root", "daemon", "ghost", "not a name"],
+        {"carol": login, "dave": login, "erin": login, "tester": login, "not a name": login,
+         "root": (0, "/bin/bash"), "daemon": (1501, "/sbin/nologin")})
+    answer = client.get("/api/v1/identity/users", headers=headers)
+    assert answer.status_code == 200, answer.text
+    users = answer.json()["users"]
+    assert [user["name"] for user in users] == ["tester", "carol", "dave", "erin"]
+    listed = {user["name"]: user for user in users}
+    assert (listed["carol"]["role"], listed["carol"]["effective"]) == ("none", "manager")
+    assert (listed["dave"]["role"], listed["dave"]["effective"]) == ("reader", "reader")
+    assert listed["erin"] == {"name": "erin", "role": "none", "effective": "manager",
+                              "enabled": True, "local": False}
+    assert listed["tester"]["effective"] == "rootus"
+    assert asked == ["admins", "gone"], asked
+    assert len(said) == 1 and "gone" in said[0], said
+    changed = client.put("/api/v1/identity/users/carol", headers=headers,
+                         json={"role": "reader"})
+    assert changed.status_code == 200, changed.text
+    assert (changed.json()["role"], changed.json().get("effective")) == ("reader", "manager")
+
+
+def test_a_disabled_user_is_shown_with_no_role_applied(rig, client, headers, monkeypatch):
+    """
+    A disabled user's token is refused whatever their groups, so the list must not show
+    the group's role as the one applied.
+    """
+    _mapped_group(monkeypatch, ["carol"], {"carol": (1500, "/bin/bash")})
+    changed = client.put("/api/v1/identity/users/carol", headers=headers,
+                         json={"role": "reader", "enabled": False})
+    assert changed.status_code == 200, changed.text
+    assert (changed.json()["enabled"], changed.json().get("effective")) == (False, "none")
+    users = client.get("/api/v1/identity/users", headers=headers).json()["users"]
+    carol = [user for user in users if user["name"] == "carol"]
+    assert [(user["role"], user.get("effective")) for user in carol] == [("reader", "none")]
+
+
 def test_group_roles_are_read_and_a_role_off_the_ladder_stops_the_daemon(tmp_path):
     """
     GROUP_ROLES maps a group to a rung; rootus is not a rung and no typo is a guess.

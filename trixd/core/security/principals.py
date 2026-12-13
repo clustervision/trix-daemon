@@ -198,7 +198,7 @@ def resolve(handle: Session, name: str) -> Resolved:
         LOGGER.warning("%s is disabled here, so the token is refused", name)
         return None
     found = Resolved(identity.get("name") or name, source,
-                     _role(name, row.role if row is not None else ROLE_NONE))
+                     applied_role(name, row.role if row is not None else ROLE_NONE))
     CACHE.put(f"user:{name}", found)
     return found
 
@@ -258,7 +258,7 @@ def _adopt(handle: Session, identity: dict, source: str) -> Resolved:
         LOGGER.warning("%s is disabled here, whatever %s says", name, source)
         return None
 
-    found = Resolved(name, source, _role(name, row.role))
+    found = Resolved(name, source, applied_role(name, row.role))
     CACHE.put(f"user:{name}", found)
     return found
 
@@ -287,26 +287,58 @@ def vouched(handle: Session, name: str, source: str) -> tuple:
     return (found, "") if found else (None, f"{name} is disabled")
 
 
-def _role(name: str, held: str) -> str:
+def applied_role(name: str, held: str, groups: list = None) -> str:
     """
     The higher of the role held here and the one [AUTH] GROUP_ROLES gives the person's
-    operating-system groups, worked out on each resolve and never stored.
+    operating-system groups, worked out on each resolve and never stored. A caller with
+    many names to ask about passes mapped_groups(), read once.
     """
     mapped = settings().auth.group_roles
     # No group lifts a node account: its name being an account here too must not matter.
     if not mapped or held == ROLE_NODE:
         return held
-    import grp
     import pwd
 
     try:
         member = set(os.getgrouplist(name, pwd.getpwnam(name).pw_gid))
     except KeyError:
         return held
-    for group, role in mapped.items():
+    for entry, role in mapped_groups() if groups is None else groups:
+        if entry.gr_gid in member and access.rank(role) > access.rank(held):
+            held = role
+    return held
+
+
+def mapped_groups() -> list:
+    """
+    Each [AUTH] GROUP_ROLES group as the name service has it, with its role. One that is
+    not a group here is said and left out.
+    """
+    import grp
+
+    found = []
+    for group, role in settings().auth.group_roles.items():
         try:
-            if grp.getgrnam(group).gr_gid in member and access.rank(role) > access.rank(held):
-                held = role
+            found.append((grp.getgrnam(group), role))
         except KeyError:
             LOGGER.warning("[AUTH] GROUP_ROLES names %s, which is not a group here", group)
-    return held
+    return found
+
+
+def group_role_holders(groups: list, known: set) -> list:
+    """
+    The people these groups list as members, less the known ones, so a role held through a
+    group shows before the first sign-in. Only an account that could sign in, by the test
+    PAM sign-in applies. Someone in such a group only as their primary group is not listed
+    there, and shows once they have a row.
+    """
+    names = set()
+    for entry, _ in groups:
+        names.update(entry.gr_mem)
+    names = {name for name in names - known if LOGIN_NAME.fullmatch(name)}
+    if not names:
+        return []
+    from trixd.core.security.sources import pam
+
+    system = pam.Source()
+    return sorted(name for name in names if system.resolve(name)[0])

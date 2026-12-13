@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from trixd.api.v1 import docs
 from trixd.common import logging as trixlog
-from trixd.common.constants import API_PREFIX, PRINCIPAL_ROLES, ROLE_MANAGER, ROLE_ROOTUS
+from trixd.common.constants import API_PREFIX, PRINCIPAL_ROLES, ROLE_MANAGER, ROLE_NONE, ROLE_ROOTUS
 from trixd.common.errors import BadRequest, NotFound
 from trixd.common.settings import current as settings
 from trixd.core.security import access, audit, principals
@@ -53,7 +53,8 @@ router = APIRouter(prefix=f"{API_PREFIX}/identity", tags=["identity"])
 WRITE: str = "identity.write"
 
 # What the document shows for a user.
-USER_EXAMPLE: dict = {"name": "alice", "role": "reader", "enabled": True, "local": True}
+USER_EXAMPLE: dict = {"name": "alice", "role": "reader", "effective": "manager", "enabled": True,
+                      "local": True}
 
 
 class UserIn(BaseModel):
@@ -88,34 +89,50 @@ def _ladder(role: str) -> str:
     return role
 
 
-def _shown(row: models.Principal) -> dict:
+def _shown(row: models.Principal, groups: list = None) -> dict:
     """
     A user as the API shows it: whether it has a password here, never the password.
     """
-    return {"name": row.name, "role": row.role, "enabled": row.enabled,
-            "local": bool(row.password_digest)}
+    # A disabled user's token is refused, so no role is applied.
+    effective = (principals.applied_role(row.name, row.role, groups) if row.enabled
+                 else ROLE_NONE)
+    return {"name": row.name, "role": row.role, "effective": effective,
+            "enabled": row.enabled, "local": bool(row.password_digest)}
 
 
 @router.get("/users", summary="Every user and the role each holds",
             description=(
-                "The ini account first, shown as rootus, then every stored user. `local` "
-                "says whether trixd holds a password for the user; one who signs in through "
-                "PAM or LDAP has none here. Anyone without a row holds role `none`."),
+                "The ini account first, shown as rootus, then every stored user, then each "
+                "listed member of a GROUP_ROLES group who has no row yet and could sign in: "
+                "not a system account, and not someone in the group only as their primary "
+                "group. `role` is the role stored here; `effective` is the one trixd applies: "
+                "the higher of that and the role GROUP_ROLES gives the person's groups, or "
+                "`none` for a disabled user. `local` says whether trixd holds a "
+                "password for the user; one who signs in through PAM or LDAP has none here. "
+                "Anyone else holds role `none`."),
             responses=docs.answers({"users": [{"name": "trixd", "role": "rootus",
-                                               "enabled": True, "local": False},
+                                               "effective": "rootus", "enabled": True,
+                                               "local": False},
                                               USER_EXAMPLE]}, "Every user"))
 def list_users(handle: Session = Depends(scoped),
                caller: Caller = Depends(guard(ROLE_MANAGER))) -> dict:
     """
-    The ini account first, then every live row; anyone without a row is none.
+    The ini account first, then every live row, then the GROUP_ROLES members without one.
     """
     rows = handle.scalars(select(models.Principal)
                           .where(models.Principal.deleted.is_(False))
                           .order_by(models.Principal.name)).all()
-    users = [{"name": settings().api.username, "role": ROLE_ROOTUS, "enabled": True,
-              "local": False}]
+    users = [{"name": settings().api.username, "role": ROLE_ROOTUS, "effective": ROLE_ROOTUS,
+              "enabled": True, "local": False}]
+    groups = principals.mapped_groups()
     # A row left under the ini name by an older release is not a user: skip it.
-    users += [_shown(row) for row in rows if not access.is_rootus(row.name)]
+    users += [_shown(row, groups) for row in rows if not access.is_rootus(row.name)]
+    stored = {row.name for row in rows}
+    users += [{"name": name, "role": ROLE_NONE,
+               "effective": principals.applied_role(name, ROLE_NONE, groups),
+               "enabled": True, "local": False}
+              for name in principals.group_role_holders(groups, stored)
+              if not access.is_rootus(name)]
     return {"users": users}
 
 
@@ -128,7 +145,8 @@ def list_users(handle: Session = Depends(scoped),
                 "user's tokens at once. The change reaches tokens already issued, because "
                 "the role is looked up on every request, and reaches the other controller "
                 "of a pair. The ini account is set in `trixd.ini`, not here."),
-            responses=docs.answers(USER_EXAMPLE, "The user as it now stands", errors={
+            responses=docs.answers({**USER_EXAMPLE, "effective": "reader"},
+                                   "The user as it now stands", errors={
                 400: "Not a login name, a role off the ladder, or the ini account"}))
 def put_user(name: str = Path(description="The login name",
                               openapi_examples=docs.example("alice")),
