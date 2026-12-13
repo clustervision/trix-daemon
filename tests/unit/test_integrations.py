@@ -1343,6 +1343,8 @@ def _mapped_group(monkeypatch, members, accounts):
                         {"admins": "manager", "gone": "operator"})
     monkeypatch.setitem(sys.modules, "pwd", SimpleNamespace(getpwnam=getpwnam))
     monkeypatch.setitem(sys.modules, "grp", SimpleNamespace(getgrnam=getgrnam))
+    # The listing asks the PAM source who could sign in and never starts a conversation.
+    monkeypatch.setitem(sys.modules, "pam", SimpleNamespace())
     monkeypatch.setattr(os, "getgrouplist",
                         lambda name, gid: [gid, 500] if name in members else [gid])
     monkeypatch.setattr(pam_source.Source, "_uid_min", lambda self: 1000)
