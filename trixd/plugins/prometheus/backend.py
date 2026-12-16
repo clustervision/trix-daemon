@@ -1134,6 +1134,16 @@ class Backend:
                                  f"{document.get('error') or document.get('status') or '?'}")
         return document.get("data") or {}
 
+    def instant(self, query: str) -> list:
+        """
+        The samples one instant query answers, for a plugin reading a series through this one.
+        """
+        document = self._query(query).json() or {}
+        if document.get("status") != "success":
+            raise BackendFailure(f"Prometheus answered an error for a query: "
+                                 f"{document.get('error') or document.get('status') or '?'}")
+        return (document.get("data") or {}).get("result") or []
+
     # ------------------------------------------------------- reaching Prometheus
 
     def _query(self, query: str):

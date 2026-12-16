@@ -1,0 +1,44 @@
+#
+# Topology file: generated on Wed Dec 16 14:02:11 2026
+#
+# Initiated from node b8cef60300a1b2e8 port b8cef60300a1b2e9
+
+vendid=0x2c9
+devid=0xd2f0
+sysimgguid=0xb8cef6030053b3a0
+switchguid=0xb8cef6030053b3a0(b8cef6030053b3a0)
+Switch	41 "S-b8cef6030053b3a0"		# "MF0;sw-ib01:MQM8700/U1" enhanced port 0 lid 1 lmc 0
+[1]	"H-b8cef60300a1b2c4"[1](b8cef60300a1b2c5) 		# "node001 mlx5_0" lid 3 4xHDR
+[2]	"H-b8cef60300a1b2d0"[1](b8cef60300a1b2d1) 		# "node002.cluster mlx5_0" lid 4 4xHDR
+[3]	"H-b8cef60300a1b2e8"[1](b8cef60300a1b2e9) 		# "controller1 mlx5_0" lid 5 4xHDR
+[40]	"S-b8cef6030053c1f0"[40]		# "MF0;sw-ib02:MQM8700/U1" lid 2 4xHDR
+
+vendid=0x2c9
+devid=0xd2f0
+sysimgguid=0xb8cef6030053c1f0
+switchguid=0xb8cef6030053c1f0(b8cef6030053c1f0)
+Switch	41 "S-b8cef6030053c1f0"		# "MF0;sw-ib02:MQM8700/U1" enhanced port 0 lid 2 lmc 0
+[2]	"H-b8cef60300a1b2c4"[2](b8cef60300a1b2c6) 		# "node001 mlx5_0" lid 6 2xNDR
+[40]	"S-b8cef6030053b3a0"[40]		# "MF0;sw-ib01:MQM8700/U1" lid 1 4xHDR
+
+vendid=0x2c9
+devid=0x101b
+sysimgguid=0xb8cef60300a1b2c4
+caguid=0xb8cef60300a1b2c4
+Ca	2 "H-b8cef60300a1b2c4"		# "node001 mlx5_0"
+[1](b8cef60300a1b2c5) 	"S-b8cef6030053b3a0"[1]		# lid 3 lmc 0 "MF0;sw-ib01:MQM8700/U1" lid 1 4xHDR
+[2](b8cef60300a1b2c6) 	"S-b8cef6030053c1f0"[2]		# lid 6 lmc 0 "MF0;sw-ib02:MQM8700/U1" lid 2 2xNDR
+
+vendid=0x2c9
+devid=0x101b
+sysimgguid=0xb8cef60300a1b2d0
+caguid=0xb8cef60300a1b2d0
+Ca	1 "H-b8cef60300a1b2d0"		# "node002.cluster mlx5_0"
+[1](b8cef60300a1b2d1) 	"S-b8cef6030053b3a0"[2]		# lid 4 lmc 0 "MF0;sw-ib01:MQM8700/U1" lid 1 4xHDR
+
+vendid=0x2c9
+devid=0x101b
+sysimgguid=0xb8cef60300a1b2e8
+caguid=0xb8cef60300a1b2e8
+Ca	1 "H-b8cef60300a1b2e8"		# "controller1 mlx5_0"
+[1](b8cef60300a1b2e9) 	"S-b8cef6030053b3a0"[3]		# lid 5 lmc 0 "MF0;sw-ib01:MQM8700/U1" lid 1 4xHDR

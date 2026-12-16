@@ -212,7 +212,8 @@ def test_only_replication_plugin_control_and_the_root_run_settings_are_kept_for_
     """
     Users and the cluster directory are a manager's: a new route declaring rootus has to
     be one of these, by decision. The osimage plugin's settings name what trixd runs as root,
-    and the alertmanager plugin's a file root reads and where its contents are then sent.
+    the alertmanager plugin's a file root reads and where its contents are then sent, and
+    the fabric plugin's the scan trixd runs as root.
     """
     kept = {name for name, operation in _operations(_published()).items()
             if operation.get("x-trixd-minimum") == "rootus"}
@@ -223,7 +224,8 @@ def test_only_replication_plugin_control_and_the_root_run_settings_are_kept_for_
               "POST /api/v1/system/plugins/{name}/disable",
               "PATCH /api/v1/slurm/config",
               "PATCH /api/v1/prometheus/config",
-              "PATCH /api/v1/alertmanager/config"}
+              "PATCH /api/v1/alertmanager/config",
+              "PATCH /api/v1/fabric/config"}
     assert always <= kept - replication, sorted(kept)
     assert kept - replication <= always | {"PATCH /api/v1/osimage/settings"}, sorted(kept)
 

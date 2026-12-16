@@ -92,6 +92,7 @@ lowest role it admits.
 | genders | the genders file, computed from the node list |
 | osimage | building an OS image tree for `luna osimage create`, as a child process of the daemon, with the progress told to Luna's status stream and the pack then asked of Luna |
 | alertmanager | silencing alerts before a node is worked on, the alerts a silence quietens, and whether the two Alertmanagers of a pair have found each other |
+| fabric | the InfiniBand topology this controller's HCA scans, each HCA named as Luna names its node, and each linked port's error counters; one scan, held in memory, serves every reader |
 
 **A booting node never depends on trixd.** Nothing this daemon serves sits on the boot
 path: outputs are redone when something changes, never when a node boots.
@@ -153,7 +154,7 @@ render once, start the background timers, and only then open the listeners.
 | `trixd/db/` | Engine, models and the Alembic migrations. |
 | `trixd/api/v1/` | The daemon's own routes: auth, identity, system, and `docs.py`, the docs page and the document it shows. |
 | `trixd/static/` | What the docs page loads: the TrinityX look, logo and icon, and Swagger UI 5.32.15, so it works without internet. |
-| `trixd/plugins/` | The plugins that ship: luna (the route to Luna), directory, prometheus, services, slurm, genders, osimage, alertmanager. |
+| `trixd/plugins/` | The plugins that ship: luna (the route to Luna), directory, prometheus, services, slurm, genders, osimage, alertmanager, fabric. |
 | `trixd/utils/` | Helpers with no daemon state: the shell runner, file writes, declarations. |
 | `tests/` | `unit/` for pytest, `e2e/` against a running daemon, `perf/` for timing at scale. |
 | `docs/writing-a-plugin.md` | How to write a plugin. |
@@ -161,6 +162,7 @@ render once, start the background timers, and only then open the listeners.
 | `docs/manifest.schema.json` | The plugin manifest format, as a JSON Schema. |
 | `tools/build_schemas.py` | Writes both from the code; a test fails when they drift. |
 | `tests/unit/golden/` | The slurm and genders files as the packaged generators leave them, case by case. |
+| `tests/unit/ibnetdiscover/` | ibnetdiscover's output as the fabric plugin reads it; a capture with a `.json` beside it is held to the devices and links written there by hand. |
 | `tools/build_goldens.py` | Writes them, on a controller that has those generators; never in the pipeline. |
 | `setup.py` | The package itself; see Building and publishing. |
 
@@ -541,6 +543,7 @@ python -m pytest
 | Luna behind a proxy | `tests/unit/test_luna_proxy.py` | trixd's own calls to Luna never carried by a proxy the environment names |
 | File init | `tests/unit/test_files_init.py` | what gives the slurm files and the genders file their first managed block |
 | osimage | `tests/unit/test_osimage_checkout.py`, `test_osimage_detect.py`, `test_osimage_plugin.py`, `test_osimage_push.py`, `test_osimage_runner.py`, `test_osimage_supervisor.py` | the image build with every command stubbed: where the books come from, the source detector, the routes, what a build tells Luna, the runner and the supervisor pass |
+| fabric | `tests/unit/test_fabric.py` | the ibnetdiscover parser on the captures, one scan for many readers, Luna's names, the port counters, and a controller without InfiniBand |
 | Generated files | `tests/unit/test_golden_files.py` | the whole slurm and genders files against the baseline cases, which slurmctld and libgenders accept |
 
 Each test builds its own daemon in a temporary directory, so nothing outside the
@@ -550,6 +553,7 @@ Timing at scale, with Luna stood in for (the files, database and plugin code are
 
 ```
 python tests/perf/thousand_nodes.py 1000 8
+python tests/perf/fabric_readers.py 1000 100     # HCAs, readers at once: one scan for all of them
 ```
 
 End to end, a real daemon over HTTP, about 1,500 cases generated mostly from

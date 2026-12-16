@@ -1,0 +1,26 @@
+#
+# Topology file: generated on Wed Dec 16 14:22:31 2026
+#
+# Initiated from node 08c0eb0300ddcd92 port 08c0eb0300ddcd92
+
+vendid=0x2c9
+devid=0xcf08
+sysimgguid=0xec0d9a0300ee6940
+switchguid=0xec0d9a0300ee6940(ec0d9a0300ee6940)
+Switch	37 "S-ec0d9a0300ee6940"		# "SwitchIB Mellanox Technologies" base port 0 lid 2 lmc 0
+[14]	"H-58a2e10300c94450"[1](58a2e10300c94450) 		# "node001 mlx5_0" lid 3 4xEDR
+[16]	"H-08c0eb0300ddcd92"[1](8c0eb0300ddcd92) 		# "node002 mlx5_0" lid 1 4xEDR
+
+vendid=0x2c9
+devid=0x101b
+sysimgguid=0x58a2e10300c94450
+caguid=0x58a2e10300c94450
+Ca	1 "H-58a2e10300c94450"		# "node001 mlx5_0"
+[1](58a2e10300c94450) 	"S-ec0d9a0300ee6940"[14]		# lid 3 lmc 0 "SwitchIB Mellanox Technologies" lid 2 4xEDR
+
+vendid=0x2c9
+devid=0x1017
+sysimgguid=0x8c0eb0300ddcd92
+caguid=0x8c0eb0300ddcd92
+Ca	1 "H-08c0eb0300ddcd92"		# "node002 mlx5_0"
+[1](8c0eb0300ddcd92) 	"S-ec0d9a0300ee6940"[16]		# lid 1 lmc 0 "SwitchIB Mellanox Technologies" lid 2 4xEDR
