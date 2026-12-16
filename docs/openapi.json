@@ -9683,6 +9683,89 @@
         "x-trixd-minimum": "operator"
       }
     },
+    "/api/v1/slurm/nodes/state": {
+      "get": {
+        "description": "`scontrol show node --json`, run by the daemon: every node slurm knows, by `name`, with\nits `state` flags as slurm names them (`IDLE`, `ALLOCATED`, `MIXED`, `DOWN`, `DRAIN`,\n`NOT_RESPONDING` and the rest, several at once) and the `reason` a drain or a down was\ngiven, `\"\"` where there is none. A drain made through `nodes/actions/drain` carries the\nperson in front of its reason, as `[person] reason`. Needs slurm 23.11 or later, whose\nscontrol answers JSON.\n\n**Access:** reader or above: reader, operator, manager and rootus",
+        "operationId": "slurm_node_state_get_api_v1_slurm_nodes_state_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "name": "node001",
+                    "reason": "",
+                    "state": [
+                      "IDLE"
+                    ]
+                  },
+                  {
+                    "name": "node002",
+                    "reason": "[harry] bad DIMM",
+                    "state": [
+                      "IDLE",
+                      "DRAIN"
+                    ]
+                  }
+                ],
+                "schema": {}
+              }
+            },
+            "description": "Every node slurm knows"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "message": "a valid token is missing"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No token, or one that is not valid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "message": "this needs manager; you hold reader"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The caller's role is below this route's minimum"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "scontrol refused, did not finish, is not installed, or did not answer JSON; the reason is in the journal"
+          }
+        },
+        "security": [
+          {
+            "token": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Each node's state in slurm, and the reason it was given",
+        "tags": [
+          "slurm"
+        ],
+        "x-trixd-access": "role",
+        "x-trixd-minimum": "reader"
+      }
+    },
     "/api/v1/slurm/renders/config": {
       "get": {
         "description": "The last render of slurm's managed blocks: how many nodes it wrote, the files, and\nwhether `reconfigure` ran without error. It renders when a node or group changes\nthrough the luna plugin, at most every two seconds in a burst, and on a notify.\nA node name new to the files waits up to 60 s for DNS, so slurm is not reconfigured first.\nReading this writes nothing: it answers from the last run, and slurm is reconfigured\nonly where the generated blocks differ from what is on disk.\n\n**Access:** reader or above: reader, operator, manager and rootus",

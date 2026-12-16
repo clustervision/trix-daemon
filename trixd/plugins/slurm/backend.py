@@ -114,6 +114,7 @@ _free = threading.BoundedSemaphore(RESOLVERS)
 # inside: sacctmgr 3, the lock 5, scontrol update 6, a save 40, the lock and reconfigure 5 + 48.
 TIMEOUTS: dict = {"files": 5, "drain": 15, "resume": 15, "preview": 10,
                   "save": 45, "restore": 45, "apply": 55}
+STATE_WAIT = 15      # seconds for scontrol show node, run as the daemon: a read changes nothing
 
 ANSWERED: dict = {400: BadRequest, 403: Forbidden, 409: Conflict, 502: BackendFailure,
                   503: ServiceUnavailable}
@@ -556,6 +557,19 @@ class Backend:
         Every node and the group it is in, as the renders read them.
         """
         return node_set()
+
+    def node_state(self) -> list:
+        """
+        Every node slurm knows, with its state flags and the reason it was given.
+        """
+        held = shell.run_json([rules.SCONTROL, "show", "node", "--json"], timeout=STATE_WAIT)
+        answer = []
+        for node in (held or {}).get("nodes") or []:
+            state = node.get("state") or []
+            answer.append({"name": str(node.get("name") or ""),
+                           "state": [state] if isinstance(state, str) else list(state),
+                           "reason": str(node.get("reason") or "")})
+        return answer
 
     def drain(self, body: dict = None, caller=None, request=None) -> dict:
         """

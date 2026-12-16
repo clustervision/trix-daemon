@@ -933,6 +933,51 @@ def test_the_console_reads_the_node_list_the_render_builds_from(rig, client, hea
     assert gone.status_code == 503, gone.text
 
 
+def test_a_reader_reads_each_nodes_state_as_slurm_answers_it(rig, client, headers, monkeypatch):
+    """
+    `scontrol show node --json` run by the daemon, bounded: each node's name, its state flags
+    and its reason, and none of the rest of slurm's record. A reader may ask; scontrol refusing
+    is a 502 with its words in the journal.
+    """
+    from trixd.core.plugins import loader
+    from trixd.core.security import tokens
+
+    assert loader.load(rig, "slurm").state == "loaded"
+    loaded = sys.modules["trixd_plugin_slurm.backend"]
+    ran, said = [], {"code": 0, "out": json.dumps({"nodes": [
+        {"name": "node001", "state": ["IDLE"], "reason": "", "cpus": 64},
+        {"name": "node002", "state": ["IDLE", "DRAIN"], "cpus": 64,
+         "reason": "[anna] IB Analyzer drained node", "reason_set_by_user": "trinityx-slurm"},
+        {"name": "node003", "state": "DOWN"}]})}
+
+    def run(argv, **kwargs):
+        """
+        scontrol as subprocess.run would answer it.
+        """
+        ran.append((argv, kwargs.get("timeout")))
+        return subprocess.CompletedProcess(argv, said["code"], said["out"].encode(),
+                                           b"slurm_load_node error: Unable to contact slurm "
+                                           b"controller")
+
+    monkeypatch.setattr(loaded.shell.subprocess, "run", run)
+    made = client.put("/api/v1/identity/users/rita", json={"role": "reader"}, headers=headers)
+    assert made.status_code == 200, made.text
+    state = "/api/v1/slurm/nodes/state"
+
+    answer = client.get(state, headers={"x-access-tokens": tokens.mint("rita", source="pam")})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == [
+        {"name": "node001", "state": ["IDLE"], "reason": ""},
+        {"name": "node002", "state": ["IDLE", "DRAIN"],
+         "reason": "[anna] IB Analyzer drained node"},
+        {"name": "node003", "state": ["DOWN"], "reason": ""}], answer.text
+    assert ran == [(["/usr/bin/scontrol", "show", "node", "--json"], loaded.STATE_WAIT)], ran
+    said["code"] = 1
+    refused = client.get(state, headers=headers)
+    assert refused.status_code == 502 and "journal" in refused.text, refused.text
+
+
 # -- the audit and the bounds -------------------------------------------------------------------
 
 
