@@ -33,6 +33,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 import requests
 import urllib3
@@ -68,6 +69,10 @@ TIMEOUT: int = 20
 
 # How long a silence lasts when the caller does not say.
 DEFAULT_DURATION: str = "2h"
+
+# How far behind this clock a starts_at may be and still mean now. A caller sending its own
+# present is always a little in the past by the time it is read here.
+START_LEEWAY: int = 60
 
 # A silence identifier, which ends up in the path of a request this plugin builds. Nothing
 # else passes, so no caller-supplied text can steer where that request goes.
@@ -157,15 +162,15 @@ class Backend:
         comment = str(body.get("comment") or "").strip()
         if not comment:
             raise BadRequest("a silence says why it was made: send comment")
-        starts = datetime.now(timezone.utc)
+        starts = _starts_at(body, datetime.now(timezone.utc))
         ends = _ends_at(body, starts)
         answer = self._call("POST", "/silences", {
             "matchers": matchers, "startsAt": _stamp(starts), "endsAt": _stamp(ends),
             "createdBy": caller.name, "comment": comment},
             refusal="Alertmanager does not take this silence")
         identifier = str((answer.json() or {}).get("silenceID") or "")
-        LOGGER.info("%s silenced %s until %s: %s", caller.name,
-                    _selection(matchers), _stamp(ends), comment)
+        LOGGER.info("%s silenced %s from %s until %s: %s", caller.name,
+                    _selection(matchers), _stamp(starts), _stamp(ends), comment)
         return {"silence_id": identifier, "created_by": caller.name,
                 "starts_at": _stamp(starts), "ends_at": _stamp(ends), "comment": comment,
                 "matchers": _ours(matchers)}
@@ -354,26 +359,46 @@ def _selection(matchers: list) -> str:
                     f"{'~' if one['isRegex'] else '='}{one['value']}" for one in matchers)
 
 
-def _ends_at(body: dict, now: datetime) -> datetime:
+def _given(body: dict, field: str) -> Optional[datetime]:
     """
-    When the silence is over: the time given, or the duration from now.
+    A time the caller sent, or nothing when the field was left out.
     """
-    given = str(body.get("ends_at") or "").strip()
-    if given:
-        try:
-            ends = datetime.fromisoformat(given.replace("Z", "+00:00"))
-        except ValueError:
-            raise BadRequest(f"{given} is not a time such as 2026-11-19T18:00:00Z") from None
-        ends = ends if ends.tzinfo else ends.replace(tzinfo=timezone.utc)
-    else:
+    given = str(body.get(field) or "").strip()
+    if not given:
+        return None
+    try:
+        when = datetime.fromisoformat(given.replace("Z", "+00:00"))
+    except ValueError:
+        raise BadRequest(f"{given} is not a time such as 2026-11-19T18:00:00Z") from None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _starts_at(body: dict, now: datetime) -> datetime:
+    """
+    When the silence begins: the time given, which is ahead of us, or now.
+    """
+    starts = _given(body, "starts_at") or now
+    if starts < now - timedelta(seconds=START_LEEWAY):
+        raise BadRequest("a silence is planned ahead, not back; send a starts_at in the "
+                         "future, or leave it out to start now")
+    # Alertmanager moves a start that has passed to its own present, so say that one.
+    return max(starts, now)
+
+
+def _ends_at(body: dict, starts: datetime) -> datetime:
+    """
+    When the silence is over: the time given, or the duration from its start.
+    """
+    ends = _given(body, "ends_at")
+    if not ends:
         try:
             length = seconds(body.get("duration") or DEFAULT_DURATION, fallback=0)
         except ValueError as error:
             raise BadRequest(str(error)) from None
-        ends = now + timedelta(seconds=length)
-    if ends <= now:
+        ends = starts + timedelta(seconds=length)
+    if ends <= starts:
         raise BadRequest("a silence ends after it starts; send a duration such as 2h, or "
-                         "an ends_at in the future")
+                         "an ends_at later than its start")
     return ends
 
 

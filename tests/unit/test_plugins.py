@@ -5701,6 +5701,13 @@ def test_a_matcher_is_translated_into_alertmanagers_words_and_back(rig, tmp_path
       "duration": "soon"}, "not a duration"),
     ({"matchers": [{"label": "hostname", "value": "n"}], "comment": "x",
       "ends_at": "2001-01-01T00:00:00Z"}, "ends after it starts"),
+    ({"matchers": [{"label": "hostname", "value": "n"}], "comment": "x",
+      "starts_at": "2001-01-01T00:00:00Z"}, "planned ahead"),
+    ({"matchers": [{"label": "hostname", "value": "n"}], "comment": "x",
+      "starts_at": "tomorrow"}, "not a time such as"),
+    ({"matchers": [{"label": "hostname", "value": "n"}], "comment": "x",
+      "starts_at": "2999-01-02T00:00:00Z", "ends_at": "2999-01-01T00:00:00Z"},
+     "ends after it starts"),
 ])
 def test_a_silence_that_could_not_mean_anything_is_refused_here(rig, tmp_path, monkeypatch,
                                                                 body, reason):
@@ -5719,6 +5726,58 @@ def test_a_silence_that_could_not_mean_anything_is_refused_here(rig, tmp_path, m
         backend.silence(body, caller=SimpleNamespace(name="harry"))
     assert reason in str(refused.value), str(refused.value)
     assert sent == [], "a refusal reached Alertmanager anyway"
+
+
+@pytest.mark.parametrize("sent_end, ends", [
+    ({"duration": "4h"}, "2999-01-01T12:00:00Z"),
+    ({"ends_at": "2999-01-01T09:00:00Z"}, "2999-01-01T09:00:00Z"),
+])
+def test_a_planned_silence_starts_when_it_was_asked_to(rig, tmp_path, monkeypatch, sent_end,
+                                                       ends):
+    """
+    A maintenance window is silenced before it opens. Alertmanager and the answer both carry
+    the planned start, and the duration counts from it rather than from now.
+    """
+    from types import SimpleNamespace
+
+    backend, sent = _alertmanager_rig(tmp_path, monkeypatch)
+    answer = backend.silence({"matchers": [{"label": "hostname", "value": "n"}],
+                              "comment": "x", "starts_at": "2999-01-01T10:00:00+02:00",
+                              **sent_end},
+                             caller=SimpleNamespace(name="harry"))
+
+    planned = ("2999-01-01T08:00:00Z", ends)
+    assert (sent[0]["body"]["startsAt"], sent[0]["body"]["endsAt"]) == planned, sent[0]["body"]
+    assert (answer["starts_at"], answer["ends_at"]) == planned, answer
+
+
+def test_a_start_just_behind_the_clock_means_now(rig, tmp_path, monkeypatch):
+    """
+    A caller sending its own present is a little behind by the time it is read. That is now,
+    and only what lies further back is a silence in the past.
+    """
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from trixd.common.errors import BadRequest
+
+    backend, sent = _alertmanager_rig(tmp_path, monkeypatch)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def starting(behind):
+        """
+        Ask for a silence that starts this many seconds ago.
+        """
+        return backend.silence({"matchers": [{"label": "hostname", "value": "n"}],
+                                "comment": "x",
+                                "starts_at": (now - timedelta(seconds=behind)).isoformat()},
+                               caller=SimpleNamespace(name="harry"))
+
+    with pytest.raises(BadRequest):
+        starting(behind=90)
+    answer = starting(behind=30)
+    assert datetime.fromisoformat(answer["starts_at"].replace("Z", "+00:00")) >= now, answer
+    assert sent[0]["body"]["startsAt"] == answer["starts_at"], sent[0]["body"]
 
 
 def test_expiring_a_silence_alertmanager_does_not_hold_is_a_404(rig, tmp_path, monkeypatch):

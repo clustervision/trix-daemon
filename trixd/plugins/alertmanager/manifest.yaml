@@ -43,13 +43,18 @@ schemas:
     duration:
       type: string
       optional: true
-      description: How long it lasts from now, as 30s, 5m, 2h or 1d; two hours by default
+      description: How long it lasts from its start, as 30s, 5m, 2h or 1d; two hours by default
       example: 4h
     ends_at:
       type: string
       optional: true
       description: When it ends, instead of a duration, as an ISO time in UTC
       example: "2026-11-19T18:00:00Z"
+    starts_at:
+      type: string
+      optional: true
+      description: When it starts, to plan it ahead, as an ISO time in UTC; now when left out
+      example: "2026-11-19T14:00:00Z"
   expire:
     silence_id:
       type: string
@@ -118,7 +123,9 @@ endpoints:
       `regex: true` reads the value as a regular expression. Every matcher must hold for an
       alert to go quiet.
 
-      It lasts `duration` from now, two hours when that is left out, or until `ends_at`.
+      It starts now and lasts `duration`, two hours when that is left out, or until `ends_at`.
+      Send `starts_at` to plan it ahead, for a maintenance window: the silence is `pending`
+      until then, `duration` counts from that time and `ends_at` lies after it.
       The answer carries the `silence_id` to end it with. The silence is made at this
       controller's Alertmanager and reaches the other one by itself.
     request_example:
@@ -135,7 +142,7 @@ endpoints:
         comment: Replacing a DIMM
         matchers: [{label: hostname, value: node001.cluster, regex: false, negative: false}]
     errors:
-      400: No matcher was given, one names no label or value, the time it would end could not be used, or Alertmanager refuses the matchers, in which case the answer carries its own words
+      400: No matcher was given, one names no label or value, the time it would start or end could not be used, or Alertmanager refuses the matchers, in which case the answer carries its own words
       422: matchers or comment was not sent at all
       502: Alertmanager did not answer, or the credential it needs could not be read
 
