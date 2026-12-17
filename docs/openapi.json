@@ -122,7 +122,7 @@
                 "type": "null"
               }
             ],
-            "description": "How long it lasts from now, as 30s, 5m, 2h or 1d; two hours by default",
+            "description": "How long it lasts from its start, as 30s, 5m, 2h or 1d; two hours by default",
             "examples": [
               "4h"
             ],
@@ -163,6 +163,21 @@
             },
             "title": "Matchers",
             "type": "array"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it starts, to plan it ahead, as an ISO time in UTC; now when left out",
+            "examples": [
+              "2026-11-19T14:00:00Z"
+            ],
+            "title": "Starts At"
           }
         },
         "required": [
@@ -2091,7 +2106,7 @@
     },
     "/api/v1/alertmanager/actions/silence": {
       "post": {
-        "description": "Silencing is what is done before a node is pulled for maintenance, so an operator may\ndo it. The silence is recorded against **the caller's own name** - whoever's token\nmade the call - and not against a shared account.\n\nSay what to quieten with `matchers`: one node is `{\"label\": \"hostname\", \"value\":\n\"node001.cluster\"}`, a whole group `{\"label\": \"luna_group\", \"value\": \"compute\"}`, and\n`regex: true` reads the value as a regular expression. Every matcher must hold for an\nalert to go quiet.\n\nIt lasts `duration` from now, two hours when that is left out, or until `ends_at`.\nThe answer carries the `silence_id` to end it with. The silence is made at this\ncontroller's Alertmanager and reaches the other one by itself.\n\n**Access:** operator or above: operator, manager and rootus",
+        "description": "Silencing is what is done before a node is pulled for maintenance, so an operator may\ndo it. The silence is recorded against **the caller's own name** - whoever's token\nmade the call - and not against a shared account.\n\nSay what to quieten with `matchers`: one node is `{\"label\": \"hostname\", \"value\":\n\"node001.cluster\"}`, a whole group `{\"label\": \"luna_group\", \"value\": \"compute\"}`, and\n`regex: true` reads the value as a regular expression. Every matcher must hold for an\nalert to go quiet.\n\nIt starts now and lasts `duration`, two hours when that is left out, or until `ends_at`.\nSend `starts_at` to plan it ahead, for a maintenance window: the silence is `pending`\nuntil then, `duration` counts from that time and `ends_at` lies after it.\nThe answer carries the `silence_id` to end it with. The silence is made at this\ncontroller's Alertmanager and reaches the other one by itself.\n\n**Access:** operator or above: operator, manager and rootus",
         "operationId": "alertmanager_silence_post_api_v1_alertmanager_actions_silence_post",
         "requestBody": {
           "content": {
@@ -2149,7 +2164,7 @@
                 }
               }
             },
-            "description": "No matcher was given, one names no label or value, the time it would end could not be used, or Alertmanager refuses the matchers, in which case the answer carries its own words"
+            "description": "No matcher was given, one names no label or value, the time it would start or end could not be used, or Alertmanager refuses the matchers, in which case the answer carries its own words"
           },
           "401": {
             "content": {
