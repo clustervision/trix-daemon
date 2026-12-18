@@ -72,6 +72,9 @@ SLOW = 48            # seconds for scontrol reconfigure: with the lock's 5, insi
 GRANT_TTL = 60.0     # seconds slurm's AdminLevel answer is believed
 OWNER = 0            # the six files are root's; the helper writes them by their group
 WRITERS = ("save", "restore")   # the verbs run with that group: they start no child process
+# The marker lines of Luna's block and of the OnDemand Slurm configurator's, which the files
+# carry in its place once handed to it: rules reads the configurator's through _view().
+MARKERS = ("#### %s Managed block start ####", "#### %s Managed block end   ####")
 
 
 class Refused(Exception):
@@ -371,7 +374,8 @@ def _names(request: dict) -> list:
 
 
 def _update(request: dict, files: dict, share: Path, state: Path, how: str, reason: str) -> dict:
-    """The nodes Luna renders, set to `how` by `scontrol update`, refused whole otherwise."""
+    """The nodes Luna renders, or the configurator's block lists, set to `how` by `scontrol
+    update`, refused whole otherwise."""
     names = _names(request)
     why = granted(state)
     if why:
@@ -379,7 +383,8 @@ def _update(request: dict, files: dict, share: Path, state: Path, how: str, reas
     # The lock is held across scontrol update: a save truncates the file before it writes it,
     # and a render cannot rename a node between this read and the update.
     with locked(share):
-        rendered = rules.rendered_nodes(files["nodes"].read_text(encoding="utf-8"))
+        text = files["nodes"].read_text(encoding="utf-8")
+        rendered = rules.rendered_nodes(_view(text) or text)
         unknown = [n for n in names if n not in rendered]
         if unknown:
             raise Refused(400, "not nodes Luna renders into %s: %s"
@@ -441,7 +446,8 @@ def _texts(request: dict, files: dict) -> dict:
 
 def _judged(files: dict, request: dict, texts: dict) -> tuple:
     """Under the lock: the files as the page loaded them, Luna's, the changed lines the editor's,
-    slurmlint's. `(old bytes, the nodes whose State the texts change)`."""
+    slurmlint's; or the configurator's, every line outside its blocks kept. `(old bytes, the nodes
+    whose State the texts change)`."""
     ready(files, request.get("group"))
     old = {k: p.read_bytes() for k, p in files.items()}
     loaded = request.get("stamp") if isinstance(request.get("stamp"), dict) else {}
@@ -452,15 +458,34 @@ def _judged(files: dict, request: dict, texts: dict) -> tuple:
         before = {k: v.decode("utf-8") for k, v in old.items()}
     except UnicodeDecodeError as error:
         raise Refused(409, f"the Slurm files are not text the helper reads: {error}") from None
-    if "TrinityX" not in rules.split(before["nodes"])[1]:
+    views = {k: _view(t) for k, t in before.items()}
+    nodes = before["nodes"], texts["nodes"]
+    if all(views.values()):  # the configurator's files: its own lines, none of the editor's rules
+        after = {k: _view(t) for k, t in texts.items()}
+        why = [f"{k}: a change outside the Defaults and TrinityX-OOD blocks or to their markers: "
+               "the files are the configurator's" for k in KINDS
+               if not after[k] or rules.split(after[k])[0] != rules.split(views[k])[0]]
+        nodes = views["nodes"], after["nodes"]
+    elif "TrinityX" not in rules.split(before["nodes"])[1]:
         raise Refused(409, f"{files['nodes']} has no TrinityX block: the helper writes Luna's files only")
-    why = rules.changed_lines_refused(before, texts)
+    else:
+        why = rules.changed_lines_refused(before, texts)
     if why:
         raise Refused(409, "; ".join(why))
     problems = lint(texts)
     if problems:
         raise Refused(400, "slurmlint: " + "; ".join(problems))
-    return old, sorted(rules.states_changed(before["nodes"], texts["nodes"]))
+    return old, sorted(rules.states_changed(*nodes))
+
+
+def _view(text: str) -> str:
+    """The text with the configurator's block named as Luna's, so that rules reads its lines as
+    the block's; "" where the text is not the configurator's: Luna's markers in it, or no block."""
+    if any(marker % "TrinityX" in text for marker in MARKERS):
+        return ""
+    for marker in MARKERS:
+        text = text.replace(marker % "TrinityX-OOD", marker % "TrinityX")
+    return text if "TrinityX" in rules.split(text)[1] else ""
 
 
 def preview(request: dict, files: dict, share: Path, state: Path) -> dict:

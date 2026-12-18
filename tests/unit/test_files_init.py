@@ -38,8 +38,10 @@ __status__      = "Production"
 import json
 import multiprocessing
 import os
+import re
 import socket
 import stat
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -1449,3 +1451,260 @@ def test_a_render_that_cannot_run_leaves_the_genders_file_its_nodes(genders, mon
     assert (blocks.block(wrote, "TrinityX") or "").splitlines() == [
         "", "node001 all,compute", "node002 all,compute"], wrote
     assert ("login01" in wrote) is (asked != "forced reset")
+
+
+# -- the handover to the OnDemand Slurm configurator and back -------------------------------------
+
+
+def _stamp(slurm) -> dict:
+    """
+    The three files' stamp as they are now, as a page sends it.
+    """
+    return {kind: helper.sha(path.read_bytes()) for kind, path in slurm.files.items()}
+
+
+def _handover(slurm, to: str, stamp: dict = None) -> dict:
+    """
+    The handover route as rootus asks it; {} where the plugin has no such route, so that a
+    test of it fails on what it asserts.
+    """
+    handover = getattr(slurm.plugin, "handover", lambda **asked: {})
+    return handover(body={"to": to, "stamp": stamp or _stamp(slurm)}, caller=ROOTUS,
+                    request=None)
+
+
+def _switched_by_the_app(texts: dict) -> dict:
+    """
+    The texts as the Slurm app's own manager switch leaves them: `# TrinityX ` renamed on
+    every line, the notes above the block too.
+    """
+    return {kind: "".join(re.sub("# TrinityX ", "# TrinityX-OOD ", line)
+                          for line in text.splitlines(keepends=True))
+            for kind, text in texts.items()}
+
+
+def _six(slurm) -> tuple:
+    """
+    The three files and their backups as they are now.
+    """
+    return _texts(slurm), _backups(slurm)
+
+
+def _the_apps(slurm) -> dict:
+    """
+    The three files as the Slurm app's switch left them, after an init: the configurator's.
+    """
+    _init(slurm)
+    for kind, text in _switched_by_the_app(_texts(slurm)).items():
+        slurm.files[kind].write_text(text, encoding="utf-8")
+    return _texts(slurm)
+
+
+def test_a_handover_renames_the_markers_and_nothing_else_and_back(slurm, monkeypatch):
+    """
+    Handed to the configurator, each file's two marker lines carry its name as the app's own
+    switch writes them, nothing else moves, the files as they were are in the backups and
+    slurm is not reconfigured. Handed back, the render writes Luna's nodes in place of the
+    configurator's. Both are in the audit.
+    """
+    audited = []
+    monkeypatch.setattr(slurm.backend.audit, "granted", lambda who, action, what="",
+                        detail="": audited.append((who, action, what)))
+    _init(slurm)
+    luna, ran = _texts(slurm), list(slurm.ran)
+    said = _handover(slurm, "configurator")
+    markers_only = {kind: "".join(re.sub("# TrinityX ", "# TrinityX-OOD ", line)
+                                  if line.startswith("#### ") else line
+                                  for line in text.splitlines(keepends=True))
+                    for kind, text in luna.items()}
+    assert _six(slurm) == (markers_only, luna)
+    assert sum(old != new for kind in KINDS for old, new in zip(
+        luna[kind].splitlines(), _texts(slurm)[kind].splitlines())) == 6
+    assert slurm.ran == ran, "a handover to the configurator reconfigured slurm"
+    assert said == {"owner": "configurator", "stamp": _stamp(slurm)}
+
+    nodes = slurm.files["nodes"]
+    nodes.write_text(nodes.read_text(encoding="utf-8").replace(
+        "NodeName=node002 # GroupName=compute\n",
+        "NodeName=node002 # GroupName=compute\nNodeName=node009 # GroupName=compute\n"),
+        encoding="utf-8")
+    said = _handover(slurm, "luna")
+    assert _texts(slurm) == luna, "the configurator's node is still in Luna's block"
+    assert said == {"owner": "luna", "rendered": True, "stamp": _stamp(slurm)}
+    assert [one for one in audited if one[1] == "slurm handover"] == [
+        ("trixd", "slurm handover", "to configurator"), ("trixd", "slurm handover", "to luna")]
+
+
+def _both_blocks(slurm) -> None:
+    """
+    The gres file carrying the configurator's block beside Luna's.
+    """
+    gres = slurm.files["gres"]
+    gres.write_text(gres.read_text(encoding="utf-8")
+                    + "#### TrinityX-OOD Managed block start ####\n"
+                    + "#### TrinityX-OOD Managed block end   ####\n", encoding="utf-8")
+
+
+HANDOVER_REFUSED = {
+    "stale": (lambda slurm: None, {"gres": "0" * 64}, "changed since this page loaded it"),
+    "already Luna's": (lambda slurm: None, None, "the slurm files are Luna's already"),
+    "not all one owner's": (
+        lambda slurm: slurm.files["nodes"].write_text(_switched_by_the_app(
+            {"nodes": slurm.files["nodes"].read_text(encoding="utf-8")})["nodes"],
+            encoding="utf-8"), None, "carries TrinityX-OOD; "),
+    "both blocks in one file": (_both_blocks, None, "gres.conf carries TrinityX and TrinityX-OOD"),
+    "to neither": (lambda slurm: None, None, "to: configurator or luna"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(HANDOVER_REFUSED))
+def test_a_handover_is_refused_and_writes_nothing(slurm, case):
+    """
+    A stale page, files that are the asked owner's already, files that are not all one
+    owner's, and a file carrying both blocks: refused as a conflict, naming the files where
+    they differ; an owner that is neither is refused too. None of the six moves.
+    """
+    _init(slurm)
+    prepare, stamp, words = HANDOVER_REFUSED[case]
+    prepare(slurm)
+    before = _six(slurm)
+    to = {"already Luna's": "luna", "to neither": "Luna"}.get(case, "configurator")
+    refused = _refusal(lambda: _handover(slurm, to, {**_stamp(slurm), **(stamp or {})}))
+    assert words in refused, refused
+    assert _six(slurm) == before
+
+
+def test_a_handover_writes_nothing_while_another_change_holds_the_files(slurm):
+    """
+    The handover takes the lock the render and a save take: held by another process, it is
+    refused as a conflict to ask again, and no file moves.
+    """
+    _init(slurm)
+    before = _six(slurm)
+    ctx = multiprocessing.get_context("fork")
+    ready, done = ctx.Event(), ctx.Event()
+    holder = ctx.Process(target=_hold, args=(str(slurm.share / "lock"), ready, done))
+    holder.start()
+    try:
+        assert ready.wait(10)
+        refused = _refusal(lambda: _handover(slurm, "configurator"))
+        assert "another Slurm change holds the slurm files, so the handover" in refused, refused
+        assert _six(slurm) == before
+    finally:
+        done.set()
+        holder.join(10)
+
+
+def test_files_the_old_app_switched_are_the_configurators(slurm, monkeypatch):
+    """
+    Files the app's own switch left with TrinityX-OOD blocks are the configurator's: each
+    render writes none of the six, answers, and says so once at info; a save adding a node
+    and a partition of the configurator's own is written.
+    """
+    said = []
+    for level in ("info", "warning", "error"):
+        monkeypatch.setattr(slurm.backend.LOGGER, level, lambda message, *args, level=level:
+                            said.append((level, message % args)))
+    wrote = _the_apps(slurm)
+    before, said[:] = _six(slurm), []
+    for _ in range(2):
+        assert _refusal(slurm.plugin.render_config) == ""
+    assert _six(slurm) == before
+    assert [level for level, message in said if "the render wrote nothing" in message] == [
+        "info", "info"], said
+    assert [one for one in said if one[0] != "info"] == []
+    assert slurm.plugin.render_config() == {"files": [], "owner": "configurator"}
+
+    texts = {**wrote,
+             "nodes": wrote["nodes"].replace("NodeSet=compute Nodes=node[001-002]\n",
+                                             "NodeSet=compute Nodes=node[001-002]\n"
+                                             "NodeName=node009 # GroupName=extra\n"),
+             "partitions": wrote["partitions"].replace(
+                 "#### TrinityX-OOD Managed block end",
+                 "PartitionName=extra Nodes=node009\n#### TrinityX-OOD Managed block end")}
+    previewed = slurm.plugin.preview(body={**_body(slurm, force=False), "mode": "save",
+                                           "texts": texts}, caller=ROOTUS, request=None)
+    assert previewed == {"states": [], "refused": ""}, previewed
+    slurm.plugin.save(body={**_body(slurm, force=False), "texts": texts}, caller=ROOTUS,
+                      request=None)
+    assert _texts(slurm) == texts
+
+
+def _backups_the_apps(slurm) -> None:
+    """
+    Luna's files, with the configurator's in the backups, as a handover back leaves them.
+    """
+    _init(slurm)
+    for kind, text in _switched_by_the_app(_texts(slurm)).items():
+        helper.backup(slurm.files[kind]).write_text(text, encoding="utf-8")
+
+
+DAEMONS_OWN = {
+    "init": (_the_apps, lambda slurm: _init(slurm), "the slurm files are the configurator's"),
+    "reset": (_the_apps, lambda slurm: _init(slurm, reset=True),
+              "the slurm files are the configurator's"),
+    "forced reset": (_the_apps, lambda slurm: _init(slurm, reset=True, force=True),
+                     "the slurm files are the configurator's"),
+    "forced restore": (_the_apps, _restore, "the slurm files are the configurator's"),
+    "forced restore of the configurator's backups": (_backups_the_apps, _restore,
+                                                     "the backups are the configurator's"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(DAEMONS_OWN))
+def test_the_daemons_own_writes_refuse_the_configurators_files(slurm, case):
+    """
+    An init in every form and a forced restore would give the configurator's files Luna's
+    block beside its own: refused as a conflict naming the handover, and none of the six
+    moves.
+    """
+    prepare, call, words = DAEMONS_OWN[case]
+    prepare(slurm)
+    before = _six(slurm)
+    refused = _refusal(lambda: call(slurm))
+    assert words in refused and "files/actions/handover" in refused, refused
+    assert _six(slurm) == before
+
+
+def _every_write(slurm) -> dict:
+    """
+    Each route that writes, or may, by its handler, asked once as rootus.
+    """
+    plugin, asked = slurm.plugin, {"caller": ROOTUS, "request": None}
+    return {
+        "drain": lambda: plugin.drain(body={"names": ["node001"], "reason": "test"}, **asked),
+        "resume": lambda: plugin.resume(body={"names": ["node001"]}, **asked),
+        "preview": lambda: plugin.preview(body={**_body(slurm, force=True), "mode": "restore"},
+                                          **asked),
+        "save": lambda: _save(slurm),
+        "restore": lambda: _restore(slurm),
+        "init": lambda: _init(slurm),
+        "apply": lambda: plugin.apply(**asked),
+        "handover": lambda: _handover(slurm, "configurator"),
+        "render_config": plugin.render_config,
+    }
+
+
+def test_no_route_gives_the_configurators_files_lunas_block(slurm, monkeypatch):
+    """
+    Every route that writes, read from the manifest, asked once on the configurator's files:
+    none leaves a file or a backup with Luna's block, which would have slurm read every
+    node twice.
+    """
+    import trixd
+    from trixd.core.plugins import manifest as manifests
+
+    monkeypatch.setattr(helper, "subprocess", SimpleNamespace(
+        run=lambda args, **kw: subprocess.CompletedProcess(args, 0, "Administrator\n", ""),
+        TimeoutExpired=subprocess.TimeoutExpired))
+    _the_apps(slurm)
+    calls, gave = _every_write(slurm), []
+    for handler, call in calls.items():
+        _refusal(call)
+        gave += [handler for text in (*_texts(slurm).values(), *_backups(slurm).values())
+                 if blocks.block(text, "TrinityX") is not None][:1]
+    assert gave == [], gave
+    path = os.path.join(os.path.dirname(trixd.__file__), "plugins", "slurm", "manifest.yaml")
+    writes = {one.handler for one in manifests.parse(manifests.read_yaml(path)).endpoints
+              if one.render or "POST" in one.methods}
+    assert writes == set(calls), writes ^ set(calls)
