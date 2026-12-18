@@ -104,6 +104,8 @@ NODE_NAME = re.compile(r"^NodeName=(\S+)", re.MULTILINE)
 _SETS = re.compile(r"\b(NodeName|DownNodes|PartitionName|State)=(\S*)", re.IGNORECASE)
 _deferred_since: float = 0.0  # when the render began waiting on names; 0.0 when it is not
 _resolved: set = set()         # names that resolved since the wait began, not asked again in it
+_node_states: dict = {"at": 0.0, "nodes": None}  # the last node-state read, and when
+_node_states_lock = threading.Lock()
 # One pool for every pass: a lookup that hangs keeps its thread, so the threads stay RESOLVERS
 # however many passes meet a dark resolver, and a pass starts no more lookups than are free.
 _lookups = concurrent.futures.ThreadPoolExecutor(max_workers=RESOLVERS,
@@ -115,6 +117,7 @@ _free = threading.BoundedSemaphore(RESOLVERS)
 TIMEOUTS: dict = {"files": 5, "drain": 15, "resume": 15, "preview": 10,
                   "save": 45, "restore": 45, "apply": 55}
 STATE_WAIT = 15      # seconds for scontrol show node, run as the daemon: a read changes nothing
+STATE_FRESH = 5      # seconds one node-state read serves every caller; a drain or resume drops it
 
 ANSWERED: dict = {400: BadRequest, 403: Forbidden, 409: Conflict, 502: BackendFailure,
                   503: ServiceUnavailable}
@@ -523,6 +526,21 @@ def _resolvable(fullset: list, held) -> None:
     _resolved.clear()
 
 
+def _read_states() -> list:
+    """
+    scontrol's node states, as node_state answers them; an answer without a node list is a
+    failure, never a cluster with no nodes.
+    """
+    held = shell.run_json([rules.SCONTROL, "show", "node", "--json"], timeout=STATE_WAIT)
+    nodes = held.get("nodes") if isinstance(held, dict) else None
+    if not isinstance(nodes, list):
+        LOGGER.error("scontrol show node --json answered without a node list: %.2000s", held)
+        raise BackendFailure("scontrol answered without a node list; the reason is in the "
+                             "journal")
+    return [{"name": str(node.get("name") or ""), "state": list(node.get("state") or []),
+             "reason": str(node.get("reason") or "")} for node in nodes]
+
+
 def node_set() -> list:
     """
     The node and group pairs the generator expects, read from Luna by name.
@@ -562,14 +580,11 @@ class Backend:
         """
         Every node slurm knows, with its state flags and the reason it was given.
         """
-        held = shell.run_json([rules.SCONTROL, "show", "node", "--json"], timeout=STATE_WAIT)
-        answer = []
-        for node in (held or {}).get("nodes") or []:
-            state = node.get("state") or []
-            answer.append({"name": str(node.get("name") or ""),
-                           "state": [state] if isinstance(state, str) else list(state),
-                           "reason": str(node.get("reason") or "")})
-        return answer
+        with _node_states_lock:
+            last = _node_states
+            if last["nodes"] is None or time.monotonic() - last["at"] >= STATE_FRESH:
+                last["nodes"], last["at"] = _read_states(), time.monotonic()
+            return last["nodes"]
 
     def drain(self, body: dict = None, caller=None, request=None) -> dict:
         """
@@ -590,8 +605,13 @@ class Backend:
         name, person = _person(request, caller, verb)
         names = _bounded((body or {}).get("names"))
         _may(person, verb, "node", names, "x")
-        return _run(name, verb, lambda said: ",".join((said or {}).get("names") or names),
-                    self.config(), {**body, "person": name})
+        try:
+            return _run(name, verb, lambda said: ",".join((said or {}).get("names") or names),
+                        self.config(), {**body, "person": name})
+        finally:
+            # under the lock, so a read begun before the change cannot keep its answer
+            with _node_states_lock:
+                _node_states["nodes"] = None
 
     def preview(self, body: dict = None, caller=None, request=None) -> dict:
         """

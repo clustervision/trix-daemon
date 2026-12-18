@@ -9685,7 +9685,7 @@
     },
     "/api/v1/slurm/nodes/state": {
       "get": {
-        "description": "`scontrol show node --json`, run by the daemon: every node slurm knows, by `name`, with\nits `state` flags as slurm names them (`IDLE`, `ALLOCATED`, `MIXED`, `DOWN`, `DRAIN`,\n`NOT_RESPONDING` and the rest, several at once) and the `reason` a drain or a down was\ngiven, `\"\"` where there is none. A drain made through `nodes/actions/drain` carries the\nperson in front of its reason, as `[person] reason`. Needs slurm 23.11 or later, whose\nscontrol answers JSON.\n\n**Access:** reader or above: reader, operator, manager and rootus",
+        "description": "`scontrol show node --json`, run by the daemon: every node slurm knows, by `name`, with\nits `state` flags as slurm names them (`IDLE`, `ALLOCATED`, `MIXED`, `DOWN`, `DRAIN`,\n`NOT_RESPONDING` and the rest, several at once) and the `reason` a drain or a down was\ngiven, `\"\"` where there is none. A drain made through `nodes/actions/drain` carries the\nperson in front of its reason, as `[person] reason`. One read serves every caller for a\nfew seconds; a drain or resume through trixd drops it. Needs slurm 23.11 or later, whose\nscontrol answers JSON.\n\n**Access:** reader or above: reader, operator, manager and rootus",
         "operationId": "slurm_node_state_get_api_v1_slurm_nodes_state_get",
         "responses": {
           "200": {
@@ -9747,7 +9747,7 @@
                 }
               }
             },
-            "description": "scontrol refused, did not finish, is not installed, or did not answer JSON; the reason is in the journal"
+            "description": "scontrol refused, did not finish, is not installed, or answered without a node list; the reason is in the journal"
           }
         },
         "security": [
