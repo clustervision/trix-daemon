@@ -933,6 +933,115 @@ def test_the_console_reads_the_node_list_the_render_builds_from(rig, client, hea
     assert gone.status_code == 503, gone.text
 
 
+def test_a_reader_reads_each_nodes_state_as_slurm_answers_it(rig, client, headers, monkeypatch):
+    """
+    `scontrol show node --json` run by the daemon, bounded: each node's name, its state flags
+    and its reason, and none of the rest of slurm's record. A reader may ask; scontrol refusing
+    is a 502 with its words in the journal.
+    """
+    from trixd.core.plugins import loader
+    from trixd.core.security import tokens
+
+    assert loader.load(rig, "slurm").state == "loaded"
+    loaded = sys.modules["trixd_plugin_slurm.backend"]
+    ran, said = [], {"code": 0, "out": json.dumps({"nodes": [
+        {"name": "node001", "state": ["IDLE"], "reason": "", "cpus": 64},
+        {"name": "node002", "state": ["IDLE", "DRAIN"], "cpus": 64,
+         "reason": "[anna] IB Analyzer drained node", "reason_set_by_user": "trinityx-slurm"},
+        {"name": "node003", "state": ["DOWN"]}]})}
+
+    def run(argv, **kwargs):
+        """
+        scontrol as subprocess.run would answer it.
+        """
+        ran.append((argv, kwargs.get("timeout")))
+        return subprocess.CompletedProcess(argv, said["code"], said["out"].encode(),
+                                           b"slurm_load_node error: Unable to contact slurm "
+                                           b"controller")
+
+    monkeypatch.setattr(loaded.shell.subprocess, "run", run)
+    made = client.put("/api/v1/identity/users/rita", json={"role": "reader"}, headers=headers)
+    assert made.status_code == 200, made.text
+    state = "/api/v1/slurm/nodes/state"
+
+    answer = client.get(state, headers={"x-access-tokens": tokens.mint("rita", source="pam")})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == [
+        {"name": "node001", "state": ["IDLE"], "reason": ""},
+        {"name": "node002", "state": ["IDLE", "DRAIN"],
+         "reason": "[anna] IB Analyzer drained node"},
+        {"name": "node003", "state": ["DOWN"], "reason": ""}], answer.text
+    assert ran == [(["/usr/bin/scontrol", "show", "node", "--json"], loaded.STATE_WAIT)], ran
+    assert client.get(state, headers=headers).json() == answer.json() and len(ran) == 1, ran
+    monkeypatch.setattr(loaded, "STATE_FRESH", 0)
+    said["out"] = json.dumps({"meta": {}, "errors": []})
+    listless = client.get(state, headers=headers)
+    assert listless.status_code == 502 and "journal" in listless.text, listless.text
+    said["code"] = 1
+    refused = client.get(state, headers=headers)
+    assert refused.status_code == 502 and "journal" in refused.text, refused.text
+
+
+def test_a_drain_or_resume_drops_the_node_states_read_before_it(rig, client, headers,
+                                                                monkeypatch):
+    """
+    The node states are read once for every caller for a few seconds, but never across a
+    drain or a resume: the next read after one asks scontrol again.
+    """
+    from trixd.core.plugins import loader
+
+    assert loader.load(rig, "slurm").state == "loaded"
+    loaded = sys.modules["trixd_plugin_slurm.backend"]
+    reads = []
+    monkeypatch.setattr(loaded.shell.subprocess, "run", lambda argv, **kwargs: (
+        reads.append(argv), subprocess.CompletedProcess(argv, 0, json.dumps({"nodes": [
+            {"name": "node001", "state": ["IDLE"], "reason": ""}]}).encode(), b""))[1])
+    monkeypatch.setattr(loaded, "_run", lambda *args: {"names": ["node001"]})
+    monkeypatch.setattr(loaded, "_may", lambda *args: None)
+    state = "/api/v1/slurm/nodes/state"
+
+    def read() -> int:
+        """
+        One read of the node states; how many times scontrol was asked so far.
+        """
+        assert client.get(state, headers=headers).status_code == 200
+        return len(reads)
+
+    assert (read(), read()) == (1, 1), reads
+    drained = client.post("/api/v1/slurm/nodes/actions/drain", headers=headers,
+                          json={"names": ["node001"], "reason": "fan"})
+    assert drained.status_code == 200, drained.text
+    assert (read(), read()) == (2, 2), reads
+    resumed = client.post("/api/v1/slurm/nodes/actions/resume", headers=headers,
+                          json={"names": ["node001"]})
+    assert resumed.status_code == 200, resumed.text
+    assert read() == 3, reads
+
+
+
+def test_a_failed_node_state_read_is_held_for_every_reader_as_a_result_is(rig, client, headers,
+                                                                          monkeypatch):
+    """
+    With slurmctld away, scontrol is run once for every reader in the few seconds a read is
+    held, not once per reader: each would otherwise wait out its timeout behind the last.
+    """
+    from trixd.core.plugins import loader
+
+    assert loader.load(rig, "slurm").state == "loaded"
+    loaded = sys.modules["trixd_plugin_slurm.backend"]
+    reads = []
+    monkeypatch.setattr(loaded.shell.subprocess, "run", lambda argv, **kwargs: (
+        reads.append(argv), subprocess.CompletedProcess(
+            argv, 1, b"", b"slurm_load_node error: Unable to contact slurm controller"))[1])
+    state = "/api/v1/slurm/nodes/state"
+
+    answers = [client.get(state, headers=headers) for _ in range(3)]
+
+    assert len(reads) == 1, reads
+    assert all(one.status_code == 502 and "journal" in one.text for one in answers), \
+        [one.text for one in answers]
+
 # -- the audit and the bounds -------------------------------------------------------------------
 
 

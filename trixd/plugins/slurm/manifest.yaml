@@ -217,6 +217,25 @@ endpoints:
     errors:
       503: Luna did not answer, or answered in a shape this daemon cannot read
 
+  - path: nodes/state
+    methods: [GET]
+    minimum: reader
+    handler: node_state
+    summary: Each node's state in slurm, and the reason it was given
+    description: |
+      `scontrol show node --json`, run by the daemon: every node slurm knows, by `name`, with
+      its `state` flags as slurm names them (`IDLE`, `ALLOCATED`, `MIXED`, `DOWN`, `DRAIN`,
+      `NOT_RESPONDING` and the rest, several at once) and the `reason` a drain or a down was
+      given, `""` where there is none. A drain made through `nodes/actions/drain` carries the
+      person in front of its reason, as `[person] reason`. One read serves every caller for a
+      few seconds; a drain or resume through trixd drops it. Needs slurm 23.11 or later, whose
+      scontrol answers JSON.
+    response:
+      description: Every node slurm knows
+      example: [{name: node001, state: [IDLE], reason: ""}, {name: node002, state: [IDLE, DRAIN], reason: "[harry] bad DIMM"}]
+    errors:
+      502: scontrol refused, did not finish, is not installed, or answered without a node list; the reason is in the journal
+
   - path: nodes/actions/drain
     methods: [POST]
     minimum: operator
