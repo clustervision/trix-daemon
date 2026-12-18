@@ -1019,6 +1019,29 @@ def test_a_drain_or_resume_drops_the_node_states_read_before_it(rig, client, hea
     assert read() == 3, reads
 
 
+
+def test_a_failed_node_state_read_is_held_for_every_reader_as_a_result_is(rig, client, headers,
+                                                                          monkeypatch):
+    """
+    With slurmctld away, scontrol is run once for every reader in the few seconds a read is
+    held, not once per reader: each would otherwise wait out its timeout behind the last.
+    """
+    from trixd.core.plugins import loader
+
+    assert loader.load(rig, "slurm").state == "loaded"
+    loaded = sys.modules["trixd_plugin_slurm.backend"]
+    reads = []
+    monkeypatch.setattr(loaded.shell.subprocess, "run", lambda argv, **kwargs: (
+        reads.append(argv), subprocess.CompletedProcess(
+            argv, 1, b"", b"slurm_load_node error: Unable to contact slurm controller"))[1])
+    state = "/api/v1/slurm/nodes/state"
+
+    answers = [client.get(state, headers=headers) for _ in range(3)]
+
+    assert len(reads) == 1, reads
+    assert all(one.status_code == 502 and "journal" in one.text for one in answers), \
+        [one.text for one in answers]
+
 # -- the audit and the bounds -------------------------------------------------------------------
 
 

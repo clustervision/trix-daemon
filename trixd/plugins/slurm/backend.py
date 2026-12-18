@@ -47,7 +47,7 @@ import time
 
 from trixd.common import logging as trixlog
 from trixd.common.errors import (BackendFailure, BadRequest, Conflict, Forbidden,
-                                 ServiceUnavailable)
+                                 ServiceUnavailable, TrixdError)
 from trixd.core.render.engine import NotNow, current as renders
 from trixd.core.security import audit
 from trixd.plugins.luna import persons
@@ -104,7 +104,7 @@ NODE_NAME = re.compile(r"^NodeName=(\S+)", re.MULTILINE)
 _SETS = re.compile(r"\b(NodeName|DownNodes|PartitionName|State)=(\S*)", re.IGNORECASE)
 _deferred_since: float = 0.0  # when the render began waiting on names; 0.0 when it is not
 _resolved: set = set()         # names that resolved since the wait began, not asked again in it
-_node_states: dict = {"at": 0.0, "nodes": None}  # the last node-state read, and when
+_node_states: dict = {"at": 0.0, "nodes": None}  # the last node-state read or failure, and when
 _node_states_lock = threading.Lock()
 # One pool for every pass: a lookup that hangs keeps its thread, so the threads stay RESOLVERS
 # however many passes meet a dark resolver, and a pass starts no more lookups than are free.
@@ -583,7 +583,15 @@ class Backend:
         with _node_states_lock:
             last = _node_states
             if last["nodes"] is None or time.monotonic() - last["at"] >= STATE_FRESH:
-                last["nodes"], last["at"] = _read_states(), time.monotonic()
+                try:
+                    last["nodes"] = _read_states()
+                except TrixdError as error:
+                    # held as a result is, so readers queued behind a dark slurmctld do not
+                    # each run scontrol and wait out its timeout in turn
+                    last["nodes"] = error
+                last["at"] = time.monotonic()
+            if isinstance(last["nodes"], TrixdError):
+                raise type(last["nodes"])(last["nodes"].message)
             return last["nodes"]
 
     def drain(self, body: dict = None, caller=None, request=None) -> dict:
