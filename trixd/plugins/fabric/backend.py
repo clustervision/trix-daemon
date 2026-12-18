@@ -59,6 +59,9 @@ DEFAULT_CONFIG: dict = {
 
 SYSFS: str = "/sys/class/infiniband"
 UMAD: str = "/dev/infiniband"
+# An Omni-Path adapter registers under SYSFS as hfi1_0 and reports an InfiniBand link layer,
+# but ibnetdiscover cannot read its fabric.
+OMNI_PATH: str = "hfi1"
 
 # A reader that finds nothing held waits for the scan, and then for the Luna read that names
 # its devices: two tries, as the luna client makes them.
@@ -87,8 +90,10 @@ QUERIES: dict = {
 
 # One device line and one port line of ibnetdiscover's topology file. Only switches and
 # HCAs, each named by its "S-" or "H-" identifier; a port line belongs to the device above.
+# An HCA port's own GUID follows its number in brackets; a switch port has none of its own.
 DEVICE = re.compile(r'(Switch|Ca)\s+([0-9]+)\s+"([SH])-([0-9a-z]+)".*#.*"(.*)"')
-PORT = re.compile(r'\[([0-9]+)\].*"([SH])-([0-9a-z]+)".*\[([0-9]+)\].*#.*"(.*)"')
+PORT = re.compile(r'\[([0-9]+)\](?:\(([0-9a-f]+)\))?.*"([SH])-([0-9a-z]+)"'
+                  r'.*\[([0-9]+)\](?:\(([0-9a-f]+)\))?.*#.*"(.*)"')
 LINK = re.compile(r"\s([0-9]+x)([A-Za-z0-9]+)\s*$")
 TYPES: dict = {"S": "switch", "H": "hca"}
 
@@ -103,9 +108,10 @@ def guid(text: str) -> str:
 
 def parse(text: str) -> tuple:
     """
-    (devices, links) from ibnetdiscover's output. Each link once, its ends ordered by GUID.
+    (devices, links, port GUIDs) from ibnetdiscover's output. Each link once, its ends
+    ordered by GUID; {(device GUID, port): port GUID} for each port that prints its own.
     """
-    devices, links, current = {}, {}, None
+    devices, links, ports, current = {}, {}, {}, None
     for line in text.splitlines():
         found = DEVICE.match(line)
         if found:
@@ -120,15 +126,19 @@ def parse(text: str) -> tuple:
         found = PORT.match(line) if current else None
         if not found:
             continue
-        ends = sorted([(current, int(found.group(1))),
-                       (guid(found.group(3)), int(found.group(4)))], reverse=True)
+        here = (current, int(found.group(1)))
+        there = (guid(found.group(4)), int(found.group(5)))
+        for end, printed in ((here, found.group(2)), (there, found.group(6))):
+            if printed:
+                ports[end] = guid(printed)
+        ends = sorted([here, there], reverse=True)
         if tuple(ends) not in links:
             speed = LINK.search(line)
             links[tuple(ends)] = {"a": {"guid": ends[0][0], "port": ends[0][1]},
                                   "b": {"guid": ends[1][0], "port": ends[1][1]},
                                   "width": speed.group(1) if speed else "",
                                   "speed": speed.group(2) if speed else ""}
-    return list(devices.values()), list(links.values())
+    return list(devices.values()), list(links.values()), ports
 
 
 def name_devices(devices: list, names) -> int:
@@ -150,22 +160,29 @@ def name_devices(devices: list, names) -> int:
     return unnamed
 
 
-def unscannable() -> str:
+def technology() -> tuple:
     """
-    Why this controller cannot scan a fabric, in words, or "" when it can. Read from sysfs,
-    with nothing run: an RDMA Ethernet adapter registers under the same class.
+    (the fabric this controller has: "infiniband", "omni-path" or "", why it cannot be
+    scanned in words or "" when it can). Read from sysfs, with nothing run: an RDMA Ethernet
+    adapter registers under the same class. A reader for another fabric is added here.
     """
     devices = sorted(glob.glob(os.path.join(SYSFS, "*")))
+    omni_path = [os.path.basename(d) for d in devices
+                 if os.path.basename(d).startswith(OMNI_PATH)]
+    if omni_path:
+        return "omni-path", (f"This controller has an Omni-Path adapter ({', '.join(omni_path)}). "
+                             f"The fabric plugin reads InfiniBand fabrics only for now, so it "
+                             f"does not scan here.")
     if not any(_infiniband(device) for device in devices):
         said = "No InfiniBand hardware was found on this controller, so there is no fabric to scan."
         if devices:
             said += (f" The RDMA devices {', '.join(os.path.basename(d) for d in devices)} "
                      f"are Ethernet adapters, which carry no fabric.")
-        return said
+        return "", said
     if not glob.glob(os.path.join(UMAD, "umad*")):
-        return ("InfiniBand hardware is present, but the ib_umad module is not loaded, so the "
-                "fabric cannot be scanned.")
-    return ""
+        return "infiniband", ("InfiniBand hardware is present, but the ib_umad module is not "
+                              "loaded, so the fabric cannot be scanned.")
+    return "infiniband", ""
 
 
 def _infiniband(device: str) -> bool:
@@ -279,30 +296,37 @@ class Backend:
         """
         The devices and links of the held scan.
         """
-        why = unscannable()
+        fabric, why = technology()
         if why:
-            return {"why": [why], "scanned_at": "", "age": 0, "refreshing": False,
-                    "unmapped": 0, "devices": [], "links": []}
+            return {"technology": fabric, "why": [why], "scanned_at": "", "age": 0,
+                    "refreshing": False, "unmapped": 0, "devices": [], "links": []}
         scan, when, age, refreshing = self._scan()
-        return {"why": scan["why"], "scanned_at": when, "age": age, "refreshing": refreshing,
-                "unmapped": scan["unmapped"], "devices": scan["devices"],
-                "links": scan["links"]}
+        return {"technology": fabric, "why": scan["why"], "scanned_at": when, "age": age,
+                "refreshing": refreshing, "unmapped": scan["unmapped"],
+                "devices": scan["devices"], "links": scan["links"]}
 
-    def ports(self, nodes: str = "") -> dict:
+    def ports(self, nodes: str = "", counted: bool = False) -> dict:
         """
-        Each linked port of the held scan with its non-zero counters, or the named nodes' ports.
+        Each linked port of the held scan with its non-zero counters, or the named nodes'
+        ports, or with `counted` only the ports that have a counter.
         """
-        why = unscannable()
+        fabric, why = technology()
         if why:
-            return {"why": [why], "counters_from": "", "degraded": "", "ports": []}
-        scan = self._scan()[0]
+            return {"technology": fabric, "why": [why], "scanned_at": "", "age": 0,
+                    "refreshing": False, "counters_from": "", "degraded": "", "ports": []}
+        scan, when, age, refreshing = self._scan()
         counters, degraded = self.counters.get(self._counters, COUNTERS_FRESH_FOR,
                                                COUNTERS_WAIT)[0]
         wanted = {name for name in (nodes or "").split(",") if name}
-        return {"why": scan["why"], "counters_from": "" if degraded else SOURCE,
-                "degraded": degraded,
-                "ports": [{**port, "counters": counters.get((port["guid"], port["port"]), [])}
-                          for port in scan["ports"] if not wanted or port["node"] in wanted]}
+        answered = []
+        for key, port in scan["ports"]:
+            found = counters.get(key, [])
+            if (counted and not found) or (wanted and port["node"] not in wanted):
+                continue
+            answered.append({**port, "counters": found})
+        return {"technology": fabric, "why": scan["why"], "scanned_at": when, "age": age,
+                "refreshing": refreshing, "counters_from": "" if degraded else SOURCE,
+                "degraded": degraded, "ports": answered}
 
     def _scan(self) -> tuple:
         """
@@ -314,7 +338,7 @@ class Backend:
 
     def _counters(self) -> tuple:
         """
-        ({(guid, port): counters}, "") from Prometheus, or ({}, why there are none).
+        ({(port GUID, port): counters}, "") from Prometheus, or ({}, why there are none).
         """
         entry = registry().get(SOURCE)
         backend = entry.backend if entry and entry.state == PLUGIN_STATE_LOADED else None
@@ -339,7 +363,7 @@ def scanned(settings: dict) -> dict:
     if not result.ok:
         LOGGER.error("%s exited %s: %s", argv[0], result.code, result.err or result.out)
         raise BackendFailure(f"{argv[0]} exited {result.code}; the reason is in the journal")
-    devices, links = parse(result.out)
+    devices, links, port_guids = parse(result.out)
     why = []
     try:
         names = set(luna().nodes())
@@ -349,13 +373,16 @@ def scanned(settings: dict) -> dict:
                    f"{error}")
     unmapped = name_devices(devices, names)
     node = {device["guid"]: device["node"] for device in devices}
+    # Each port with the key its counters are found by: the exporter labels them by the port
+    # GUID, which an older HCA does not share with its device; a switch port has the switch's.
     ports = []
     for link in links:
         for end, peer in (("a", "b"), ("b", "a")):
-            ports.append({"guid": link[end]["guid"], "port": link[end]["port"],
-                          "node": node.get(link[end]["guid"], ""), "state": "up",
-                          "width": link["width"], "speed": link["speed"],
-                          "peer": dict(link[peer])})
+            at = (link[end]["guid"], link[end]["port"])
+            ports.append(((port_guids.get(at, at[0]), at[1]),
+                          {"guid": at[0], "port": at[1], "node": node.get(at[0], ""),
+                           "state": "up", "width": link["width"], "speed": link["speed"],
+                           "peer": dict(link[peer])}))
     LOGGER.info("scanned the fabric: %d devices, %d links, %d HCAs without a Luna name",
                 len(devices), len(links), unmapped)
     return {"why": why, "unmapped": unmapped, "devices": devices, "links": links,
@@ -364,8 +391,8 @@ def scanned(settings: dict) -> dict:
 
 def counted(answers: dict) -> dict:
     """
-    {(guid, port): [counter]} from the two queries' samples, each above zero with its severity:
-    a delta over the last hour is danger, a total is warning.
+    {(port GUID, port): [counter]} from the two queries' samples, each above zero with its
+    severity: a delta over the last hour is danger, a total is warning.
     """
     counters = {}
     for prefix, samples in answers.items():

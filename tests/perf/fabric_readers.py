@@ -97,7 +97,7 @@ def main(hcas: int, readers: int, scan: float) -> None:
         names = {f"node{index:04d}": {} for index in range(hcas)}
         fabric.shell.run = run
         fabric.luna = lambda: SimpleNamespace(nodes=lambda: names)
-        fabric.unscannable = lambda: ""
+        fabric.technology = lambda: ("infiniband", "")
         backend, spent, sizes = fabric.Backend(), [], []
 
         def read() -> None:

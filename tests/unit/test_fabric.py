@@ -127,7 +127,7 @@ def test_each_capture_parses_to_the_devices_and_links_written_by_hand(expected):
     from whichever end printed it first, its ends ordered by GUID as the app ordered them.
     """
     want = json.loads(_read(expected))
-    devices, links = fabric.parse(_read(expected[:-len(".json")] + ".txt"))
+    devices, links, _ = fabric.parse(_read(expected[:-len(".json")] + ".txt"))
     assert devices and links, "nothing was parsed, so nothing is compared"
     assert _sorted(devices) == _sorted(want["devices"])
     assert _sorted(links) == _sorted(want["links"])
@@ -138,7 +138,7 @@ def test_the_lab_capture_meets_both_ends_of_a_link_whatever_zero_a_guid_drops():
     ibnetdiscover prints a port GUID without its leading zero, (8c0eb0300ddcd92), where the
     device's own identifier keeps it, "H-08c0eb0300ddcd92": both are one device.
     """
-    devices, links = fabric.parse(_read(LAB))
+    devices, links, _ = fabric.parse(_read(LAB))
     assert [one["type"] for one in devices].count("switch") == 1, devices
     assert [one["type"] for one in devices].count("hca") == 2, devices
     assert len(devices) == 3 and len(links) == 2, (devices, links)
@@ -188,6 +188,7 @@ def test_without_infiniband_the_answer_says_so_and_nothing_runs(fabric_here, dev
     for answer in (topology, ports):
         assert len(answer["why"]) == 1 and "No InfiniBand hardware" in answer["why"][0], answer
     assert topology["devices"] == [] and topology["links"] == [] and ports["ports"] == []
+    assert topology["technology"] == ports["technology"] == "", (topology, ports)
     if devices:
         assert "irdma0, irdma1 are Ethernet adapters" in topology["why"][0], topology
 
@@ -200,6 +201,40 @@ def test_hardware_without_ib_umad_names_the_module_and_nothing_runs(fabric_here)
     answer = fabric.Backend().topology()
     assert fabric_here.ran == []
     assert "ib_umad" in answer["why"][0] and answer["devices"] == [], answer
+
+
+def test_an_omni_path_adapter_is_named_and_nothing_runs(fabric_here, tmp_path, monkeypatch):
+    """
+    hfi1_0 reports an InfiniBand link layer and umad is there, but ibnetdiscover cannot read
+    an Omni-Path fabric: no scan, empty lists, the sentence, and the technology named.
+    """
+    sysfs = tmp_path / "omni-path"
+    _device(sysfs, "hfi1_0", "InfiniBand")
+    monkeypatch.setattr(fabric, "SYSFS", str(sysfs))
+    backend = fabric.Backend()
+
+    topology, ports = backend.topology(), backend.ports()
+
+    assert fabric_here.ran == [], "ibnetdiscover ran on an Omni-Path fabric"
+    assert topology["devices"] == [] and topology["links"] == [] and ports["ports"] == []
+    for answer in (topology, ports):
+        assert answer["why"] == [
+            "This controller has an Omni-Path adapter (hfi1_0). The fabric plugin reads "
+            "InfiniBand fabrics only for now, so it does not scan here."], answer
+        assert answer.get("technology") == "omni-path", answer
+
+
+@pytest.mark.parametrize("capture", [LAB, SYNTHETIC], ids=os.path.basename)
+def test_an_infiniband_fabric_is_named_as_such(fabric_here, monkeypatch, capture):
+    """
+    The captures are InfiniBand fabrics, scanned and answered as one by both routes.
+    """
+    fabric_here.said = Ran(_read(capture))
+    monkeypatch.setattr(fabric, "registry", lambda: SimpleNamespace(get=lambda name: None))
+    backend = fabric.Backend()
+    topology, ports = backend.topology(), backend.ports()
+    assert topology["devices"] and ports["ports"], (topology, ports)
+    assert (topology.get("technology"), ports.get("technology")) == ("infiniband", "infiniband")
 
 
 def test_a_controller_without_infiniband_is_answered_over_http(rig, client, headers,
@@ -229,7 +264,7 @@ def test_many_readers_at_once_start_one_scan(fabric_here, monkeypatch):
     runs, or this proves nothing about sharing it.
     """
     arrived, overlapped = [], []
-    real = fabric.unscannable
+    real = fabric.technology
 
     def arriving():
         """
@@ -249,7 +284,7 @@ def test_many_readers_at_once_start_one_scan(fabric_here, monkeypatch):
         time.sleep(0.2)
         return Ran(_read(SYNTHETIC))
 
-    monkeypatch.setattr(fabric, "unscannable", arriving)
+    monkeypatch.setattr(fabric, "technology", arriving)
     fabric_here.said = slow
     backend, answers, failures = fabric.Backend(), [], []
 
@@ -420,9 +455,10 @@ def test_luna_away_still_answers_the_topology_and_says_why(fabric_here):
 # -- the ports and their counters --------------------------------------------------------------
 
 
-def _prometheus(monkeypatch, answers=None, away: str = ""):
+def _prometheus(monkeypatch, answers=None, away: str = "", module=fabric):
     """
-    The prometheus plugin loaded, answering each of the two queries with its samples, or away.
+    The prometheus plugin loaded, answering each of the two queries with its samples, or away,
+    as `module` finds it: the plugin as imported here, or as the loader loaded it.
     """
     asked = []
 
@@ -436,7 +472,7 @@ def _prometheus(monkeypatch, answers=None, away: str = ""):
         return (answers or {}).get("delta" if "offset 1h" in query else "total", [])
 
     entry = SimpleNamespace(state="loaded", backend=SimpleNamespace(instant=instant))
-    monkeypatch.setattr(fabric, "registry",
+    monkeypatch.setattr(module, "registry",
                         lambda: SimpleNamespace(get=lambda name: entry if name == "prometheus"
                                                 else None))
     return asked
@@ -495,6 +531,75 @@ def test_nodes_narrows_the_ports_to_the_named_nodes(fabric_here, monkeypatch):
     _prometheus(monkeypatch)
     answer = fabric.Backend().ports(nodes="node002,node999")
     assert [(one["node"], one["port"]) for one in answer["ports"]] == [("node002", 1)], answer
+
+
+def test_counters_reach_an_hca_port_by_its_port_guid(fabric_here, monkeypatch):
+    """
+    The exporter labels a counter with the port GUID. node001's ports have their own,
+    b8cef60300a1b2c5 and c6, apart from its device's c4: each counter still reaches its port,
+    and the answer keeps its shape.
+    """
+    _prometheus(monkeypatch, {"total": [
+        _sample("symbol_error_total", "0xb8cef60300a1b2c5", "1", "5"),
+        _sample("receive_errors_total", "0xb8cef60300a1b2c6", "2", "4")]})
+
+    answer = fabric.Backend().ports(nodes="node001")
+
+    by_port = {one["port"]: one for one in answer["ports"]}
+    assert by_port[1]["counters"] == [
+        {"metric": "symbol_error_total", "value": 5, "severity": "warning"}], by_port
+    assert by_port[2]["counters"] == [
+        {"metric": "receive_errors_total", "value": 4, "severity": "warning"}], by_port
+    assert {one["guid"] for one in answer["ports"]} == {"b8cef60300a1b2c4"}
+    assert set(by_port[1]) == {"guid", "port", "node", "state", "width", "speed", "peer",
+                               "counters"}, by_port[1]
+
+
+def test_counted_answers_only_the_ports_with_a_counter(fabric_here, rig, client, headers,
+                                                       monkeypatch):
+    """
+    ?counted=true over HTTP, as the InfiniBand app asks: the one port with a counter, of the
+    four the lab fabric links; without it, all four.
+    """
+    from trixd.core.plugins import loader
+
+    assert loader.load(rig, "fabric").state == "loaded"
+    loaded = sys.modules["trixd_plugin_fabric.backend"]
+    monkeypatch.setattr(loaded, "SYSFS", fabric.SYSFS)
+    monkeypatch.setattr(loaded, "UMAD", fabric.UMAD)
+    monkeypatch.setattr(loaded, "luna", fabric.luna)
+    fabric_here.said = Ran(_read(LAB))
+    _prometheus(monkeypatch, {"total": [
+        _sample("symbol_error_total", "0x58a2e10300c94450", "1", "14")]}, module=loaded)
+
+    every = client.get("/api/v1/fabric/ports", headers=headers)
+    counted = client.get("/api/v1/fabric/ports?counted=true", headers=headers)
+
+    assert every.status_code == 200 and len(every.json()["ports"]) == 4, every.text
+    assert counted.status_code == 200, counted.text
+    assert [(one["node"], one["port"]) for one in counted.json()["ports"]] == \
+        [("node001", 1)], counted.text
+
+
+def test_ports_say_how_old_their_scan_is_as_topology_does(fabric_here, monkeypatch):
+    """
+    scanned_at, age and refreshing, from the one held scan; and empty where nothing can scan.
+    """
+    _prometheus(monkeypatch)
+    backend = fabric.Backend()
+    backend.topology()
+    made, _, _ = backend.scans.held
+    backend.scans.held = (made, time.monotonic() - 30, "2026-12-16T14:02:11Z")
+
+    ports, topology = backend.ports(), backend.topology()
+
+    seen = {key: ports.get(key) for key in ("scanned_at", "age", "refreshing")}
+    assert seen == {key: topology[key] for key in seen}, (seen, topology)
+    assert seen["scanned_at"] == "2026-12-16T14:02:11Z" and seen["age"] >= 30, seen
+    monkeypatch.setattr(fabric, "technology", lambda: ("", "No InfiniBand hardware was found."))
+    dark = backend.ports()
+    assert {key: dark.get(key) for key in seen} == \
+        {"scanned_at": "", "age": 0, "refreshing": False}, dark
 
 
 @pytest.mark.parametrize("loaded", [False, True])

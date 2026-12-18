@@ -19,9 +19,11 @@ backend: backend
 description: >
   The InfiniBand fabric as this controller's own HCA sees it: the switches, the HCAs and
   the links between them, each HCA named as Luna names its node, and the error counters
-  of each linked port. One ibnetdiscover run serves every reader until it is older than
+  of each HCA port. One ibnetdiscover run serves every reader until it is older than
   `fresh_for`, so many readers start one scan, not one each. Each controller scans for
-  itself and holds the result in memory; nothing here is replicated or written to disk.
+  itself and holds the scan and the counters in memory only. The settings are stored in
+  the database and replicated to the other controller of a pair, as every plugin's are.
+  InfiniBand is read; an Omni-Path adapter is recognised, but its fabric is not read yet.
 
 schemas:
   config:
@@ -49,6 +51,9 @@ endpoints:
     handler: topology
     summary: The switches, HCAs and links of the InfiniBand fabric
     description: |
+      `technology` names the fabric this controller has: `infiniband`, `omni-path`, or `""`
+      where it has no fabric hardware. Only an InfiniBand fabric is scanned.
+
       Every device the last scan found, with its `guid`, its `type` (`switch` or `hca`), the
       fabric's own `description` of it, and the number of `ports` it has; and every link
       once, its two ends as `a` and `b` with the `width` and `speed` it runs at. An HCA
@@ -64,11 +69,12 @@ endpoints:
 
       A controller that cannot scan answers 200 with empty lists and the reason in `why`,
       a list of sentences: no InfiniBand hardware (RDMA Ethernet adapters are named as
-      such), or the ib_umad module not loaded. Luna not answering is said there too, and
-      no device then carries a `node`.
+      such), an Omni-Path adapter, which is not read yet, or the ib_umad module not loaded.
+      Luna not answering is said there too, and no device then carries a `node`.
     response:
       description: The fabric as the last scan found it
       example:
+        technology: infiniband
         why: []
         scanned_at: "2026-12-16T14:02:11Z"
         age: 12
@@ -88,9 +94,15 @@ endpoints:
     handler: ports
     summary: Each linked port, its state and its error counters
     description: |
-      Each end of each link of the held scan, as `topology` answers it: the port's `guid`
-      and number, the `node` Luna names it by, `state` (`up`: ibnetdiscover lists connected
-      ports only), `width`, `speed`, the `peer` at the other end, and its `counters`.
+      Each end of each link of the held scan, as `topology` answers it: the device's `guid`
+      and the port's number, the `node` Luna names it by, `state` (`up`: ibnetdiscover lists
+      connected ports only), `width`, `speed`, the `peer` at the other end, and its
+      `counters`. `technology`, `scanned_at`, `age` and `refreshing` are as `topology`
+      answers them.
+
+      Only HCA ports have counters: they are the exporter's `infiniband_hca_port_` series,
+      so a switch port's `counters` is always empty. Each is matched to its port by the
+      port GUID the exporter labels it with, which on older HCAs differs from `guid`.
 
       A counter is listed only while it is above zero. Each is the port's total of one of
       five error series (`symbol_error_total`, `receive_errors_total`,
@@ -101,14 +113,20 @@ endpoints:
       Where that plugin is not loaded or Prometheus does not answer, the ports are still
       answered, every `counters` empty, `counters_from` empty and `degraded` saying why.
 
-      `nodes` narrows the answer to the ports of the named nodes. A controller that cannot
-      scan answers as `topology` does, with `ports` empty.
+      `nodes` narrows the answer to the ports of the named nodes, and `counted=true` to the
+      ports with at least one counter; given both, a port has to meet both. A controller
+      that cannot scan answers as `topology` does, with `ports` empty.
     query:
       nodes: {description: "Comma-separated node names, as Luna holds them; leave it out for every port", example: "node001,node002"}
+      counted: {type: boolean, description: "true for only the ports with at least one counter; leave it out for every port", example: true}
     response:
-      description: The linked ports, and where their counters came from
+      description: The linked ports, how old their scan is, and where their counters came from
       example:
+        technology: infiniband
         why: []
+        scanned_at: "2026-12-16T14:02:11Z"
+        age: 12
+        refreshing: false
         counters_from: prometheus
         degraded: ""
         ports:

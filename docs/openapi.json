@@ -4240,7 +4240,7 @@
     },
     "/api/v1/fabric/ports": {
       "get": {
-        "description": "Each end of each link of the held scan, as `topology` answers it: the port's `guid`\nand number, the `node` Luna names it by, `state` (`up`: ibnetdiscover lists connected\nports only), `width`, `speed`, the `peer` at the other end, and its `counters`.\n\nA counter is listed only while it is above zero. Each is the port's total of one of\nfive error series (`symbol_error_total`, `receive_errors_total`,\n`local_link_integrity_errors_total`, `receive_constraint_errors_total`,\n`transmit_constraint_errors_total`), with `severity` warning, or the same series'\nrise over the last hour, named with `delta_1h_` in front, with `severity` danger.\nThey are read from Prometheus through the prometheus plugin and held for 30 seconds.\nWhere that plugin is not loaded or Prometheus does not answer, the ports are still\nanswered, every `counters` empty, `counters_from` empty and `degraded` saying why.\n\n`nodes` narrows the answer to the ports of the named nodes. A controller that cannot\nscan answers as `topology` does, with `ports` empty.\n\n**Access:** reader or above: reader, operator, manager and rootus",
+        "description": "Each end of each link of the held scan, as `topology` answers it: the device's `guid`\nand the port's number, the `node` Luna names it by, `state` (`up`: ibnetdiscover lists\nconnected ports only), `width`, `speed`, the `peer` at the other end, and its\n`counters`. `technology`, `scanned_at`, `age` and `refreshing` are as `topology`\nanswers them.\n\nOnly HCA ports have counters: they are the exporter's `infiniband_hca_port_` series,\nso a switch port's `counters` is always empty. Each is matched to its port by the\nport GUID the exporter labels it with, which on older HCAs differs from `guid`.\n\nA counter is listed only while it is above zero. Each is the port's total of one of\nfive error series (`symbol_error_total`, `receive_errors_total`,\n`local_link_integrity_errors_total`, `receive_constraint_errors_total`,\n`transmit_constraint_errors_total`), with `severity` warning, or the same series'\nrise over the last hour, named with `delta_1h_` in front, with `severity` danger.\nThey are read from Prometheus through the prometheus plugin and held for 30 seconds.\nWhere that plugin is not loaded or Prometheus does not answer, the ports are still\nanswered, every `counters` empty, `counters_from` empty and `degraded` saying why.\n\n`nodes` narrows the answer to the ports of the named nodes, and `counted=true` to the\nports with at least one counter; given both, a port has to meet both. A controller\nthat cannot scan answers as `topology` does, with `ports` empty.\n\n**Access:** reader or above: reader, operator, manager and rootus",
         "operationId": "fabric_ports_get_api_v1_fabric_ports_get",
         "parameters": [
           {
@@ -4265,6 +4265,29 @@
               "description": "Comma-separated node names, as Luna holds them; leave it out for every port",
               "title": "Nodes"
             }
+          },
+          {
+            "description": "true for only the ports with at least one counter; leave it out for every port",
+            "examples": {
+              "example": {
+                "value": true
+              }
+            },
+            "in": "query",
+            "name": "counted",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "true for only the ports with at least one counter; leave it out for every port",
+              "title": "Counted"
+            }
           }
         ],
         "responses": {
@@ -4272,6 +4295,7 @@
             "content": {
               "application/json": {
                 "example": {
+                  "age": 12,
                   "counters_from": "prometheus",
                   "degraded": "",
                   "ports": [
@@ -4300,12 +4324,15 @@
                       "width": "4x"
                     }
                   ],
+                  "refreshing": false,
+                  "scanned_at": "2026-12-16T14:02:11Z",
+                  "technology": "infiniband",
                   "why": []
                 },
                 "schema": {}
               }
             },
-            "description": "The linked ports, and where their counters came from"
+            "description": "The linked ports, how old their scan is, and where their counters came from"
           },
           "401": {
             "content": {
@@ -4372,7 +4399,7 @@
     },
     "/api/v1/fabric/topology": {
       "get": {
-        "description": "Every device the last scan found, with its `guid`, its `type` (`switch` or `hca`), the\nfabric's own `description` of it, and the number of `ports` it has; and every link\nonce, its two ends as `a` and `b` with the `width` and `speed` it runs at. An HCA\nwhose description starts with a name Luna holds, or with a name whose short form is\none Luna name and no other, carries that name as `node`; a switch, a controller's\nHCA and anything else carry `\"\"`, and `unmapped` counts the HCAs without one.\n\nThe scan is held in memory: `scanned_at` is when it ran and `age` how many seconds\nago. A reader that finds it older than `fresh_for` starts the next one and waits for\nit; any other reader meanwhile is answered the held scan at once, with\n`refreshing` true. Only the first scan after the daemon starts is waited for by\nevery reader, for at most `timeout` and the Luna read that follows it.\n\nA controller that cannot scan answers 200 with empty lists and the reason in `why`,\na list of sentences: no InfiniBand hardware (RDMA Ethernet adapters are named as\nsuch), or the ib_umad module not loaded. Luna not answering is said there too, and\nno device then carries a `node`.\n\n**Access:** reader or above: reader, operator, manager and rootus",
+        "description": "`technology` names the fabric this controller has: `infiniband`, `omni-path`, or `\"\"`\nwhere it has no fabric hardware. Only an InfiniBand fabric is scanned.\n\nEvery device the last scan found, with its `guid`, its `type` (`switch` or `hca`), the\nfabric's own `description` of it, and the number of `ports` it has; and every link\nonce, its two ends as `a` and `b` with the `width` and `speed` it runs at. An HCA\nwhose description starts with a name Luna holds, or with a name whose short form is\none Luna name and no other, carries that name as `node`; a switch, a controller's\nHCA and anything else carry `\"\"`, and `unmapped` counts the HCAs without one.\n\nThe scan is held in memory: `scanned_at` is when it ran and `age` how many seconds\nago. A reader that finds it older than `fresh_for` starts the next one and waits for\nit; any other reader meanwhile is answered the held scan at once, with\n`refreshing` true. Only the first scan after the daemon starts is waited for by\nevery reader, for at most `timeout` and the Luna read that follows it.\n\nA controller that cannot scan answers 200 with empty lists and the reason in `why`,\na list of sentences: no InfiniBand hardware (RDMA Ethernet adapters are named as\nsuch), an Omni-Path adapter, which is not read yet, or the ib_umad module not loaded.\nLuna not answering is said there too, and no device then carries a `node`.\n\n**Access:** reader or above: reader, operator, manager and rootus",
         "operationId": "fabric_topology_get_api_v1_fabric_topology_get",
         "responses": {
           "200": {
@@ -4412,6 +4439,7 @@
                   ],
                   "refreshing": false,
                   "scanned_at": "2026-12-16T14:02:11Z",
+                  "technology": "infiniband",
                   "unmapped": 0,
                   "why": []
                 },
