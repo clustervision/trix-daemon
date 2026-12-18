@@ -1,0 +1,16 @@
+{
+  "devices": [
+    {"guid": "b8cef6030053b3a0", "type": "switch", "description": "MF0;sw-ib01:MQM8700/U1", "node": "", "ports": 41},
+    {"guid": "b8cef6030053c1f0", "type": "switch", "description": "MF0;sw-ib02:MQM8700/U1", "node": "", "ports": 41},
+    {"guid": "b8cef60300a1b2c4", "type": "hca", "description": "node001 mlx5_0", "node": "", "ports": 2},
+    {"guid": "b8cef60300a1b2d0", "type": "hca", "description": "node002.cluster mlx5_0", "node": "", "ports": 1},
+    {"guid": "b8cef60300a1b2e8", "type": "hca", "description": "controller1 mlx5_0", "node": "", "ports": 1}
+  ],
+  "links": [
+    {"a": {"guid": "b8cef60300a1b2c4", "port": 1}, "b": {"guid": "b8cef6030053b3a0", "port": 1}, "width": "4x", "speed": "HDR"},
+    {"a": {"guid": "b8cef60300a1b2d0", "port": 1}, "b": {"guid": "b8cef6030053b3a0", "port": 2}, "width": "4x", "speed": "HDR"},
+    {"a": {"guid": "b8cef60300a1b2e8", "port": 1}, "b": {"guid": "b8cef6030053b3a0", "port": 3}, "width": "4x", "speed": "HDR"},
+    {"a": {"guid": "b8cef6030053c1f0", "port": 40}, "b": {"guid": "b8cef6030053b3a0", "port": 40}, "width": "4x", "speed": "HDR"},
+    {"a": {"guid": "b8cef60300a1b2c4", "port": 2}, "b": {"guid": "b8cef6030053c1f0", "port": 2}, "width": "2x", "speed": "NDR"}
+  ]
+}

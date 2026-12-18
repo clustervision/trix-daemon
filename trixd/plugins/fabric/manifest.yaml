@@ -1,0 +1,174 @@
+# This code is part of the TrinityX software suite
+# Copyright (C) 2026  ClusterVision Solutions b.v.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>
+
+plugin: fabric
+backend: backend
+description: >
+  The InfiniBand fabric as this controller's own HCA sees it: the switches, the HCAs and
+  the links between them, each HCA named as Luna names its node, and the error counters
+  of each HCA port. One ibnetdiscover run serves every reader until it is older than
+  `fresh_for`, so many readers start one scan, not one each. Each controller scans for
+  itself and holds the scan and the counters in memory only. The settings are stored in
+  the database and replicated to the other controller of a pair, as every plugin's are.
+  InfiniBand is read; an Omni-Path adapter is recognised, but its fabric is not read yet.
+
+schemas:
+  config:
+    discover:
+      type: string
+      optional: true
+      pattern: "^/\\S+"
+      description: The scan, run as an argument list; add -C or -P where the controller has more than one HCA or port
+      example: /usr/sbin/ibnetdiscover
+    timeout:
+      type: integer
+      optional: true
+      description: Seconds a scan may run before it is given up, at least 1
+      example: 60
+    fresh_for:
+      type: integer
+      optional: true
+      description: Seconds a scan is answered from memory before the next reader starts another, at least 1
+      example: 60
+
+endpoints:
+  - path: topology
+    methods: [GET]
+    minimum: reader
+    handler: topology
+    summary: The switches, HCAs and links of the InfiniBand fabric
+    description: |
+      `technology` names the fabric this controller has: `infiniband`, `omni-path`, or `""`
+      where it has no fabric hardware. Only an InfiniBand fabric is scanned.
+
+      Every device the last scan found, with its `guid`, its `type` (`switch` or `hca`), the
+      fabric's own `description` of it, and the number of `ports` it has; and every link
+      once, its two ends as `a` and `b` with the `width` and `speed` it runs at. An HCA
+      whose description starts with a name Luna holds, or with a name whose short form is
+      one Luna name and no other, carries that name as `node`; a switch, a controller's
+      HCA and anything else carry `""`, and `unmapped` counts the HCAs without one.
+
+      The scan is held in memory: `scanned_at` is when it ran and `age` how many seconds
+      ago. A reader that finds it older than `fresh_for` starts the next one and waits for
+      it; any other reader meanwhile is answered the held scan at once, with
+      `refreshing` true. Only the first scan after the daemon starts is waited for by
+      every reader, for at most `timeout` and the Luna read that follows it.
+
+      A controller that cannot scan answers 200 with empty lists and the reason in `why`,
+      a list of sentences: no InfiniBand hardware (RDMA Ethernet adapters are named as
+      such), an Omni-Path adapter, which is not read yet, or the ib_umad module not loaded.
+      Luna not answering is said there too, and no device then carries a `node`.
+    response:
+      description: The fabric as the last scan found it
+      example:
+        technology: infiniband
+        why: []
+        scanned_at: "2026-12-16T14:02:11Z"
+        age: 12
+        refreshing: false
+        unmapped: 0
+        devices:
+          - {guid: b8cef6030053b3a0, type: switch, description: "MF0;sw-ib01:MQM8700/U1", node: "", ports: 41}
+          - {guid: b8cef60300a1b2c4, type: hca, description: node001 mlx5_0, node: node001, ports: 1}
+        links:
+          - {a: {guid: b8cef60300a1b2c4, port: 1}, b: {guid: b8cef6030053b3a0, port: 1}, width: 4x, speed: HDR}
+    errors:
+      502: The scan failed, did not finish within `timeout`, or ibnetdiscover is not installed; a failed scan is answered again until it is older than `fresh_for`
+
+  - path: ports
+    methods: [GET]
+    minimum: reader
+    handler: ports
+    summary: Each linked port, its state and its error counters
+    description: |
+      Each end of each link of the held scan, as `topology` answers it: the device's `guid`
+      and the port's number, the `node` Luna names it by, `state` (`up`: ibnetdiscover lists
+      connected ports only), `width`, `speed`, the `peer` at the other end, and its
+      `counters`. `technology`, `scanned_at`, `age` and `refreshing` are as `topology`
+      answers them.
+
+      Only HCA ports have counters: they are the exporter's `infiniband_hca_port_` series,
+      so a switch port's `counters` is always empty. Each is matched to its port by the
+      port GUID the exporter labels it with, which on older HCAs differs from `guid`.
+
+      A counter is listed only while it is above zero. Each is the port's total of one of
+      five error series (`symbol_error_total`, `receive_errors_total`,
+      `local_link_integrity_errors_total`, `receive_constraint_errors_total`,
+      `transmit_constraint_errors_total`), with `severity` warning, or the same series'
+      rise over the last hour, named with `delta_1h_` in front, with `severity` danger.
+      They are read from Prometheus through the prometheus plugin and held for 30 seconds.
+      Where that plugin is not loaded or Prometheus does not answer, the ports are still
+      answered, every `counters` empty, `counters_from` empty and `degraded` saying why.
+
+      `nodes` narrows the answer to the ports of the named nodes, and `counted=true` to the
+      ports with at least one counter; given both, a port has to meet both. A controller
+      that cannot scan answers as `topology` does, with `ports` empty.
+    query:
+      nodes: {description: "Comma-separated node names, as Luna holds them; leave it out for every port", example: "node001,node002"}
+      counted: {type: boolean, description: "true for only the ports with at least one counter; leave it out for every port", example: true}
+    response:
+      description: The linked ports, how old their scan is, and where their counters came from
+      example:
+        technology: infiniband
+        why: []
+        scanned_at: "2026-12-16T14:02:11Z"
+        age: 12
+        refreshing: false
+        counters_from: prometheus
+        degraded: ""
+        ports:
+          - guid: b8cef60300a1b2c4
+            port: 1
+            node: node001
+            state: up
+            width: 4x
+            speed: HDR
+            peer: {guid: b8cef6030053b3a0, port: 1}
+            counters:
+              - {metric: symbol_error_total, value: 14, severity: warning}
+              - {metric: delta_1h_symbol_error_total, value: 3, severity: danger}
+    errors:
+      502: The scan failed, did not finish within `timeout`, or ibnetdiscover is not installed
+
+  - path: config
+    methods: [GET]
+    minimum: reader
+    handler: config
+    summary: The scan this plugin runs, its time limit and how long it is held
+    description: |
+      `discover` is the command run for a scan, `timeout` the seconds it may take, and
+      `fresh_for` the seconds a scan is answered from memory before a reader starts the
+      next one.
+    response:
+      description: The settings as held
+      example: {discover: /usr/sbin/ibnetdiscover, timeout: 60, fresh_for: 60}
+
+  - path: config
+    methods: [PATCH]
+    # rootus: discover is a command the daemon runs as root.
+    minimum: rootus
+    handler: config
+    schema: config
+    summary: Change the scan this plugin runs, its time limit or how long it is held
+    description: |
+      Send any of the settings; those left out keep their value, and the next scan uses
+      them. rootus only, because the daemon runs `discover` as root.
+    request_example: {discover: /usr/sbin/ibnetdiscover -C mlx5_0 -P 1}
+    response:
+      description: The settings as now held
+      example: {discover: /usr/sbin/ibnetdiscover -C mlx5_0 -P 1, timeout: 60, fresh_for: 60}
+    errors:
+      400: timeout or fresh_for is below 1
