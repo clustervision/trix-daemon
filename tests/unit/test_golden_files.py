@@ -53,7 +53,9 @@ import hostlist
 import pytest
 
 from trixd.common.errors import BackendFailure
+from trixd.plugins.slurm import hostnames
 from trixd.plugins.slurm.hostnames import fold_nodeset
+from trixd.utils import blocks
 from trixd.utils import files as daemon_files
 
 HERE = Path(__file__).resolve().parent
@@ -185,6 +187,18 @@ def test_a_name_starting_with_a_digit_keeps_its_digits_in_the_fold(names, folded
     assert sorted(hostlist.expand_hostlist(folded)) == sorted(names), \
         f"{folded} is not the nodes it is meant to name"
     assert fold_nodeset(names) == folded, f"{names} folds as {fold_nodeset(names)!r}"
+
+
+@pytest.mark.parametrize("names,folded", TABLE.NODESETS + TABLE.DIGIT_FIRST,
+                         ids=[folded for _names, folded in TABLE.NODESETS + TABLE.DIGIT_FIRST])
+def test_a_fold_expands_to_the_nodes_it_was_folded_from(names, folded):
+    """
+    What the fold writes reads back as the nodes it was folded from, in the order slurm
+    expands it: the Slurm app's gres notes name their nodes in that form.
+    """
+    expand = getattr(hostnames, "expand_nodeset", lambda folded: [])
+    assert expand(fold_nodeset(names)) == hostlist.expand_hostlist(folded), folded
+    assert sorted(expand(folded)) == sorted(names), folded
 
 
 def _golden(case: dict, kind: str) -> str:
@@ -335,3 +349,90 @@ def test_the_genders_render_writes_no_second_block(rig, monkeypatch, tmp_path, c
         f"{case['case']}: the daemon's own markers reached the genders file"
     assert wrote == _golden(case, "genders"), \
         _why(case, "genders", wrote, _golden(case, "genders"))
+
+
+# -- the Slurm app's gres presets ---------------------------------------------------------------
+
+APP_FILES = _by_path("slurm_presets", HERE / "slurm_presets.py").FILES
+
+
+def _app_render(tmp_path, nodes: list, gres: str = None) -> dict:
+    """
+    The render's write over the three files as the Slurm app saved them, Luna holding
+    `nodes` (name, group); what each file then holds.
+    """
+    from trixd.plugins.slurm import configfiles
+
+    paths = {kind: tmp_path / kind for kind in APP_FILES}
+    for kind, path in paths.items():
+        path.write_text(gres if kind == "gres" and gres else APP_FILES[kind], encoding="utf-8")
+    configfiles.write_all([{"name": name, "group": group} for name, group in nodes],
+                          {kind: str(path) for kind, path in paths.items()}, "TrinityX")
+    return {kind: path.read_text(encoding="utf-8") for kind, path in paths.items()}
+
+
+COMPUTE = [(f"node00{n}", "compute-group") for n in range(1, 5)]
+
+
+def test_a_render_leaves_the_slurm_apps_files_as_it_saved_them(tmp_path):
+    """
+    The Slurm app keeps its gres presets in the Defaults block with whom they reach in their
+    note, and saves their lines in the block itself: a render right after such a save, over
+    the same nodes, leaves all three files byte for byte as the app saved them.
+    """
+    wrote = _app_render(tmp_path, COMPUTE)
+    assert wrote["gres"] == APP_FILES["gres"], wrote["gres"]
+    assert wrote == APP_FILES
+
+
+def test_a_node_new_to_a_group_the_gres_preset_names_gets_its_line(tmp_path):
+    """
+    A preset that names a group reaches every node Luna puts in that group later, on the
+    next render; one that names only nodes does not.
+    """
+    wrote = _app_render(tmp_path, COMPUTE + [("node005", "compute-group")])
+    assert (blocks.block(wrote["gres"], "TrinityX") or "").splitlines() == [
+        "NodeName=node001 Name=gpu Type=a100 Count=2 File=/dev/nvidia[0-1]",
+        "NodeName=node[001-005] Name=mps Count=100 no_consume"], wrote["gres"]
+
+
+def test_a_gres_preset_drops_only_the_node_luna_no_longer_holds(tmp_path):
+    """
+    A node the preset's note names that Luna no longer holds is left out of its line, and
+    the other nodes it names stay in it.
+    """
+    gres = APP_FILES["gres"].replace("# Nodes=node001\n", "# Nodes=node[001,003]\n")
+    wrote = _app_render(tmp_path, COMPUTE[1:], gres)
+    assert (blocks.block(wrote["gres"], "TrinityX") or "").splitlines() == [
+        "NodeName=node003 Name=gpu Type=a100 Count=2 File=/dev/nvidia[0-1]",
+        "NodeName=node[002-004] Name=mps Count=100 no_consume"], wrote["gres"]
+
+
+def test_gres_presets_alike_give_one_line_as_the_app_writes_them(tmp_path):
+    """
+    Two presets of one name and the same settings are one line over the nodes of both, as
+    the Slurm app writes them; a line each would give those nodes their gres twice.
+    """
+    gres = APP_FILES["gres"].replace(
+        "#### Defaults Managed block end",
+        "# GRESPresetName=gpu Name=gpu Type=a100 Count=2 File=/dev/nvidia[0-1] # Nodes=node003\n"
+        "#### Defaults Managed block end")
+    wrote = _app_render(tmp_path, COMPUTE, gres)
+    assert (blocks.block(wrote["gres"], "TrinityX") or "").splitlines() == [
+        "NodeName=node[001,003] Name=gpu Type=a100 Count=2 File=/dev/nvidia[0-1]",
+        "NodeName=node[001-004] Name=mps Count=100 no_consume"], wrote["gres"]
+
+
+def test_a_node_both_kinds_of_gres_preset_reach_keeps_both_lines(tmp_path):
+    """
+    A node's own gres preset and the Slurm app's preset that names it each give it their
+    line: the node's own first, as it always was, then the app's.
+    """
+    gres = APP_FILES["gres"].replace("#### Defaults Managed block end",
+                                     "# NodeGres=node002 Name=gpu Type=t4 Count=1\n"
+                                     "#### Defaults Managed block end")
+    wrote = _app_render(tmp_path, COMPUTE, gres)
+    assert (blocks.block(wrote["gres"], "TrinityX") or "").splitlines() == [
+        "", "NodeName=node002 Name=gpu Type=t4 Count=1 # GroupName=compute-group",
+        "NodeName=node001 Name=gpu Type=a100 Count=2 File=/dev/nvidia[0-1]",
+        "NodeName=node[001-004] Name=mps Count=100 no_consume"], wrote["gres"]

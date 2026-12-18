@@ -873,3 +873,109 @@ def test_scontrol_update_runs_under_the_share_lock(slurm, monkeypatch):
     assert slurm.ask("drain", names=["node001"], reason="fan", person="admin")["code"] == 200
     assert slurm.ask("resume", names=["node001"])["code"] == 200
     assert held == [True, True]
+
+
+# -- files handed to the OnDemand Slurm configurator -------------------------------------------
+
+#: rules.py as the console carries it, byte for byte: the configurator's files are judged without it
+RULES_DIGEST = "3f68318da8675eb52210cf52f176715fb9fa9933e0da4707638b8c03d05146b5"
+#: a node and a partition of the configurator's own, which Luna does not render
+EXTRA = {"nodes": ("# Nodesets\n", "NodeName=extra01 # GroupName=extra\n\n# Nodesets\n"),
+         "partitions": ("Default=YES MaxTime=1-00:00:00\n",
+                        "Default=YES MaxTime=1-00:00:00\nPartitionName=extra Nodes=extra01\n")}
+
+
+def _configurators(slurm) -> dict:
+    """The three files as the Slurm app's own manager switch leaves them (`# TrinityX ` renamed on
+    every line, its notes too), and what each then holds."""
+    texts = {kind: "".join(line.replace("# TrinityX ", "# TrinityX-OOD ")
+                           for line in PRESETS[kind].splitlines(keepends=True))
+             for kind in helper.KINDS}
+    for kind, path in slurm.files.items():
+        path.write_text(texts[kind])
+    return texts
+
+
+def _with_extra(texts: dict) -> dict:
+    """The texts with the configurator's own node and partition."""
+    return {kind: text.replace(*EXTRA[kind], 1) if kind in EXTRA else text
+            for kind, text in texts.items()}
+
+
+def test_a_save_of_the_configurators_own_node_is_written_on_its_files_only(slurm):
+    """
+    On the configurator's files a save adding a node and a partition Luna does not render is
+    written, none of the editor's rules applied; the same lines on Luna's files are refused by
+    them, as ever.
+    """
+    texts = _with_extra(PRESETS)
+    said = slurm.ask("save", texts=texts, stamp=_stamp(slurm), judged=[])
+    assert said["code"] == 409 and "is not a node Luna renders" in said["message"], said
+    texts = _with_extra(_configurators(slurm))
+    assert slurm.ask("preview", texts=texts, stamp=_stamp(slurm))["refused"] == ""
+    said = slurm.ask("save", texts=texts, stamp=_stamp(slurm), judged=[])
+    assert said["code"] == 200, said
+    assert {k: p.read_text() for k, p in slurm.files.items()} == texts
+
+
+CONFIGURATORS_REFUSED = {
+    "a line outside the blocks": ("gres", "# File to configure", "# A file to configure"),
+    "a marker named as Luna's": ("partitions", "#### TrinityX-OOD Managed block end",
+                                 "#### TrinityX Managed block end"),
+    "a marker taken out": ("nodes", "#### TrinityX-OOD Managed block start ####\n", ""),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CONFIGURATORS_REFUSED))
+def test_a_save_keeps_every_line_outside_the_configurators_blocks(slurm, case):
+    """
+    On the configurator's files a save that changes a line outside the Defaults and TrinityX-OOD
+    blocks, or their markers, is refused 409 naming the file, and writes nothing.
+    """
+    key, old, new = CONFIGURATORS_REFUSED[case]
+    texts = _configurators(slurm)
+    texts[key] = texts[key].replace(old, new, 1)
+    before = _bytes(slurm)
+    said = slurm.ask("save", texts=texts, stamp=_stamp(slurm), judged=[])
+    assert said["code"] == 409 and said["message"].startswith(
+        f"{key}: a change outside the Defaults and TrinityX-OOD blocks"), said
+    assert _bytes(slurm) == before
+
+
+def test_the_state_changes_on_the_configurators_files_are_its_blocks(slurm):
+    """
+    The State a save changes is read from the configurator's block, as from Luna's: a save that
+    changes no State names no node, though Luna's block is not there; one that takes node004's
+    DOWN off names node004, and is refused unless judged.
+    """
+    texts = _with_extra(_configurators(slurm))
+    texts["nodes"] = texts["nodes"].replace("GresPreset=gpu\n", "GresPreset=gpu,mps\n", 1)
+    assert slurm.ask("preview", texts=texts, stamp=_stamp(slurm)) == {
+        "ok": True, "code": 200, "states": [], "refused": ""}
+    texts["nodes"] = texts["nodes"].replace(NODE004, "Gres=mps:100 # GroupName", 1)
+    assert slurm.ask("preview", texts=texts, stamp=_stamp(slurm))["states"] == ["node004"]
+    said = slurm.ask("save", texts=texts, stamp=_stamp(slurm), judged=[])
+    assert said["code"] == 409 and "State changes judged" in said["message"], said
+
+
+def test_a_drain_takes_a_node_only_the_configurator_lists(slurm):
+    """
+    On the configurator's files a drain is held to the nodes its block lists, which Luna need
+    not render; a name in neither block is refused whole, as ever.
+    """
+    for kind, text in _with_extra(_configurators(slurm)).items():
+        slurm.files[kind].write_text(text)
+    said = slurm.ask("drain", names=["extra01"], reason="fan", person="admin")
+    assert said["code"] == 200, said
+    assert slurm.ran[-1][:3] == ["/usr/bin/scontrol", "update", "NodeName=extra01"]
+    said = slurm.ask("resume", names=["extra01", "node009"])
+    assert said == {"ok": False, "code": 400,
+                    "message": f"not nodes Luna renders into {slurm.files['nodes']}: node009"}
+
+
+def test_the_rules_are_the_consoles_byte_for_byte():
+    """
+    The configurator's files are judged without the editor's rules, never by a changed copy:
+    rules.py stays the console's, so its digest, which every console save sends, is as it was.
+    """
+    assert _sha((PLUGIN / "rules.py").read_bytes()) == RULES_DIGEST

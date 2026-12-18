@@ -116,3 +116,24 @@ def fold_nodeset(names: Iterable[str]) -> str:
         # A set this cannot fold - a name carrying no letters, a run that changes width
         # partway - is written as the plain list, which slurmctld reads as it stands.
         return ",".join(names)
+
+
+def expand_nodeset(folded: str) -> list:
+    """
+    The names a folded list stands for, in its order: what fold_nodeset writes, read back.
+    A term carries one bracket at most, as fold_nodeset writes it; ValueError otherwise.
+    """
+    names = []
+    for term in re.split(r",(?![^\[]*\])", folded) if folded else []:
+        found = re.fullmatch(r"([^\[\],]+)|([^\[\],]*)\[([0-9,-]+)\]([^\[\],]*)", term)
+        if not found:
+            raise ValueError(f"{term!r} is not a folded list of nodes")
+        if found[1]:
+            names.append(term)
+            continue
+        prefix, spans, suffix = found.group(2, 3, 4)
+        for span in spans.split(","):
+            low, _dash, high = span.partition("-")
+            names += [f"{prefix}{number:0{len(low)}d}{suffix}"
+                      for number in range(int(low), int(high or low) + 1)]
+    return names

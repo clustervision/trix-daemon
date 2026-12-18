@@ -114,6 +114,13 @@ schemas:
     judged: *states
     rules: *rules
     force: *force
+  handover:
+    to:
+      type: string
+      pattern: "^(configurator|luna)$"
+      description: Whom the files are handed to, the OnDemand Slurm configurator or Luna
+      example: configurator
+    stamp: *stamp
   init:
     reset:
       type: boolean
@@ -173,7 +180,9 @@ endpoints:
       through the luna plugin, at most every two seconds in a burst, and on a notify.
       A node name new to the files waits up to 60 s for DNS, so slurm is not reconfigured first.
       Reading this writes nothing: it answers from the last run, and slurm is reconfigured
-      only where the generated blocks differ from what is on disk.
+      only where the generated blocks differ from what is on disk. Where the files are handed
+      to the OnDemand Slurm configurator (`files/actions/handover`), the render writes nothing
+      and answers `owner: configurator`.
     response:
       description: What the last render wrote
       example: {nodes: 10, files: [/etc/slurm/gres.conf, /etc/slurm/slurm-nodes.conf, /etc/slurm/slurm-partitions.conf], reconfigured: true}
@@ -246,7 +255,8 @@ endpoints:
       `scontrol update NodeName=<names> State=DRAIN Reason="[person] reason"`, run by the
       helper as its account, for the person whose trixd token made the request (or rootus).
       Luna's x on every node named, asked as that person; refused whole when a node lacks it,
-      or when a name is not a node Luna renders into the node file.
+      or when a name is not a node Luna renders into the node file (or, on files handed to the
+      configurator, one its TrinityX-OOD block lists).
     request_example: {names: [node001], reason: bad DIMM}
     response:
       description: The nodes changed
@@ -286,8 +296,9 @@ endpoints:
     schema: preview
     summary: The nodes whose State a save or a restore would change
     description: |
-      Judged as the write would be (the stamp, the TrinityX block, the lines the editor may
-      change, slurmlint), writing nothing; a refusal the write would meet comes back in
+      Judged as the write would be (the stamp, the TrinityX block and the lines the editor may
+      change, or on files handed to the configurator the lines outside its blocks; slurmlint),
+      writing nothing; a refusal the write would meet comes back in
       `refused`, so the console can say it before the person saves. With `force` and mode
       restore it answers for a forced restore, judged in the daemon as that is: the `states`
       to send as its `judged`.
@@ -313,11 +324,13 @@ endpoints:
       first byte so a cut write is put back. Refused when the files changed since the page
       loaded them (`stamp`), when a changed line is not one the editor makes, when slurmlint
       refuses, when `judged` is not the State changes the texts make, and when `rules` is not
-      this plugin's. Luna's w on the cluster, and the hardware right on each node in
-      `judged`, asked as the person. Slurm's commands read the files as soon as they are
-      written; slurmctld reads them on apply. `judged` holds at most 4096 nodes, and a State
-      change on a preset counts every node, so on a cluster of more nodes such a save answers
-      400.
+      this plugin's. On files handed to the OnDemand Slurm configurator (`handover`) the
+      editor's rules on changed lines do not apply: every line outside the Defaults and
+      TrinityX-OOD blocks stays, their markers too. Luna's w on the cluster, and the hardware
+      right on each node in `judged`, asked as the person. Slurm's commands read the files as
+      soon as they are written; slurmctld reads them on apply. `judged` holds at most 4096
+      nodes, and a State change on a preset counts every node, so on a cluster of more nodes
+      such a save answers 400.
     response:
       description: The files' new stamp
       example: {stamp: {nodes: 9f86d08..., partitions: 60303ae..., gres: fd61a03...}}
@@ -325,7 +338,7 @@ endpoints:
       400: A text, `judged` (at most 4096 nodes), or slurmlint's lines
       401: 'No token, or one that is not valid; or, marked `WWW-Authenticate: Bearer realm="luna"`, Luna needs the person''s own sign-in: `POST /api/v1/luna/token`'
       403: The caller is neither a person nor rootus, or Luna refuses the person, in Luna's words
-      409: Stale, not Luna's files, a line the editor cannot make, the State changes or the rules differ, another change under way, a cut save put back, or a file rewritten while the helper wrote it
+      409: Stale, neither Luna's nor the configurator's files, a line the editor cannot make or a change outside the configurator's blocks, the State changes or the rules differ, another change under way, a cut save put back, or a file rewritten while the helper wrote it
       502: A write failed and what the helper wrote is put back, or the helper did not answer; or Luna does not say who holds the hardware right
       503: A file or backup is missing or not writable, slurmlint is absent, a cut save's mark cannot be read, or a tool is missing; or Luna did not answer
 
@@ -338,8 +351,8 @@ endpoints:
     request_example: {stamp: {nodes: 9f86d08..., partitions: 60303ae..., gres: fd61a03...}, judged: [], rules: 66e57fbc1672d13853b9b6e35d4ff1aee09bdd5a2f2cfb0ce79a0265ef853d2b}
     description: |
       As a save of the `.bkp` texts, the backups kept. There is one `.bkp` per file, which
-      every save rewrites, and the OOD Slurm configurator writes the same names: Restore puts
-      back the set before the latest save by either, not necessarily before the person's own.
+      every save and every handover rewrites: Restore puts back the set before the latest of
+      them, not necessarily before the person's own save.
       `judged` is held to 4096 nodes as a save's is. With `force` the rules on changed lines
       are not applied, so a set whose lines outside the blocks differ goes back as well, as
       the backups an init's `reset` leaves do. The daemon then writes the files itself, as
@@ -352,7 +365,9 @@ endpoints:
       and otherwise on apply. Still held to the stamp, `rules`, slurmlint where it is
       installed, and Luna's rights; a node's State set outside the blocks that differs
       counts every node in `judged` (preview with `force` answers them). A backup is read
-      only as a plain file of at most 4 MiB, never through a link.
+      only as a plain file of at most 4 MiB, never through a link. A forced restore is refused
+      409 where the files or the backups are the configurator's: it would give them Luna's
+      block beside the configurator's, so they are handed back to Luna first.
     response:
       description: The files' new stamp, and for a forced restore whether the render then wrote
       example: {stamp: {nodes: 9f86d08..., partitions: 60303ae..., gres: fd61a03...}}
@@ -360,7 +375,7 @@ endpoints:
       400: '`judged` (at most 4096 nodes), or slurmlint''s lines'
       401: As a save
       403: As a save
-      409: As a save
+      409: As a save; a forced restore also where the files or the backups are the configurator's
       502: As a save; a forced restore that could not write says which of the six are not put back
       503: A backup cannot be read, or as a save; or Luna did not answer
 
@@ -388,9 +403,10 @@ endpoints:
       back. The render runs before the answer, so Luna's nodes are in the files
       (`rendered`; where false, `renders/config` says why, and the render runs again on
       the next node or group change). slurmctld reads a reset's lines where the render
-      changed a block, and otherwise on apply. Luna's w on the cluster, asked as the
-      person; with `reset` also the hardware right on each node whose State the reset
-      changes, as a save needs it.
+      changed a block, and otherwise on apply. Refused 409 on files handed to the
+      configurator, in every form: they are handed back to Luna first. Luna's w on the
+      cluster, asked as the person; with `reset` also the hardware right on each node whose
+      State the reset changes, as a save needs it.
     response:
       description: The files written, and whether the render then wrote
       example: {files: [/etc/slurm/gres.conf, /etc/slurm/slurm-nodes.conf, /etc/slurm/slurm-partitions.conf], rendered: true}
@@ -398,8 +414,38 @@ endpoints:
       400: slurmlint's lines, or `force` without `reset`
       401: As a save
       403: The caller is neither a person nor rootus, or Luna refuses the person, in Luna's words
-      409: All three files carry the managed block already (send `reset`); or another change holds the files, or they changed while Luna was asked
+      409: All three files carry the managed block already (send `reset`); the files are the configurator's; or another change holds the files, or they changed while Luna was asked
       502: A file cannot be read or written, the lock cannot be taken, or a cut save is not put back yet
+      503: Luna did not answer
+
+  - path: files/actions/handover
+    methods: [POST]
+    minimum: manager
+    handler: handover
+    schema: handover
+    summary: Hand the node, partition and gres files to the OnDemand Slurm configurator, or back to Luna
+    request_example: {to: configurator, stamp: {nodes: 9f86d08..., partitions: 60303ae..., gres: fd61a03...}}
+    description: |
+      Renames the two marker lines of the managed block in each of the three files, TrinityX
+      to TrinityX-OOD or back, and nothing else; the files as they were go to each `.bkp`
+      first, and a write that fails puts them back. The block's name is whose the files are,
+      read from the files themselves, so both controllers of a pair see one answer. Handed to
+      the configurator, its lines win: the render writes nothing, a save keeps every line
+      outside the Defaults and TrinityX-OOD blocks without the editor's rules on changed
+      lines, and a drain or a resume accepts the nodes its block lists; nothing slurm reads
+      changes, so slurm is not reconfigured. Handed back to Luna, the render runs before the
+      answer and writes Luna's nodes in place of the configurator's (`rendered`; where false,
+      `renders/config` says why). Written by the daemon under the lock a render and a save
+      take, held to the stamp; Luna's w on the cluster, asked as the person.
+    response:
+      description: Whose the files now are, their new stamp, and handed to Luna whether the render then wrote
+      example: {owner: luna, rendered: true, stamp: {nodes: 9f86d08..., partitions: 60303ae..., gres: fd61a03...}}
+    errors:
+      400: '`to` is neither configurator nor luna'
+      401: As a save
+      403: The caller is neither a person nor rootus, or Luna refuses the person, in Luna's words
+      409: Stale, the files are the configurator's or Luna's already, the three are not all one owner's, or another change holds the files
+      502: A file cannot be read or written (the message says what was put back), the lock cannot be taken, or a cut save is not put back yet
       503: Luna did not answer
 
   - path: files/actions/apply

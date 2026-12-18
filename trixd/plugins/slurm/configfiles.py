@@ -44,7 +44,7 @@ import stat
 
 from trixd.common import logging as trixlog
 from trixd.common.errors import BackendFailure, Conflict, ServiceUnavailable
-from trixd.plugins.slurm.hostnames import fold_nodeset
+from trixd.plugins.slurm.hostnames import expand_nodeset, fold_nodeset
 from trixd.utils import blocks
 
 LOGGER = trixlog.get("slurm")
@@ -73,9 +73,18 @@ INSTALLED: dict = {
 }
 # What gives a file its first block; the render's refusal names it.
 INIT: str = "POST /api/v1/slurm/files/actions/init"
+# The block the OnDemand Slurm configurator writes in place of Luna's once the files are handed
+# to it, and the route that hands them over in either direction.
+CONFIGURATOR: str = "TrinityX-OOD"
+HANDOVER: str = "POST /api/v1/slurm/files/actions/handover"
+OWNERS: dict = {"luna": "Luna's", "configurator": "the configurator's"}
+_MARKER: str = r"^#### {} (?=Managed block (?:start |end   )####)"
 # A preset line's settings: the first is the key the node or group is looked up by, the rest
 # are what the node's line carries. Anything after a `#` is a note about the preset.
 _SETTING = re.compile(r"(\S+)=(\S+)")
+# The Slurm app's own gres preset, the one preset whose note is read: it names whom it reaches.
+APP_GRES: str = "GRESPresetName="
+_APP_KEYS: tuple = ("Name", "Type", "Count", "File")  # in the order the app writes them
 
 
 def presets(text: str, multiple: bool = False) -> dict:
@@ -83,15 +92,19 @@ def presets(text: str, multiple: bool = False) -> dict:
     The file's own presets, keyed by their first setting: `NodeName=node001` or
     `GroupGres=gpu` to the settings that follow it. Commented out is how they are written,
     so one leading `#` comes off; `multiple` keeps every line a key carries, as a node may
-    take more than one gres line and only one of everything else.
+    take more than one gres line and only one of everything else. The Slurm app's gres
+    preset carries its note as well, `(settings, {Nodes: ..., Partitions: ...})`.
     """
     found: dict = {}
     for line in (blocks.block(text, PRESETS) or "").splitlines():
         line = line[1:].lstrip() if line.startswith("#") else line
-        settings = [f"{name}={value}" for name, value in _SETTING.findall(line.split("#")[0])]
+        head, _hash, note = line.partition("#")
+        settings = [f"{name}={value}" for name, value in _SETTING.findall(head)]
         if not settings:
             continue
         key, carries = settings[0], " ".join(settings[1:])
+        if key.startswith(APP_GRES):
+            carries = (carries, dict(_SETTING.findall(note)))
         if multiple:
             found.setdefault(key, []).append(carries)
         else:
@@ -153,7 +166,8 @@ def partitions_block(nodes: list, found: dict) -> str:
 def gres_block(nodes: list, found: dict) -> str:
     """
     A line per node per gres preset, so a group whose preset is two lines names each of its
-    nodes twice; a node no preset reaches is in no line at all.
+    nodes twice; a node no preset reaches is in no line at all. Then the Slurm app's presets,
+    as the app writes them.
     """
     lines = []
     for one in nodes:
@@ -164,7 +178,39 @@ def gres_block(nodes: list, found: dict) -> str:
                 lines += [f"NodeName={one['name']} {entry} # GroupName={one['group']}"
                           for entry in found[key]]
                 break
-    return _lines(lines)
+    block = _lines(lines)
+    return "\n".join(([block] if block else []) + _app_gres(nodes, found))
+
+
+def _app_gres(nodes: list, found: dict) -> list:
+    """
+    The Slurm app's gres presets as its save writes them, so a render leaves its lines as
+    they were: one line a preset and its settings, presets alike merged into one as the app
+    merges them, over the nodes their notes name and every node of a group they name that
+    the render has, folded, in the order of the app's sorted keys.
+    """
+    reached: dict = {}
+    for key in (key for key in found if key.startswith(APP_GRES)):
+        for carries, note in found[key]:
+            try:
+                named = set(expand_nodeset(note.get("Nodes", "")))
+                groups = set(expand_nodeset(note.get("Partitions", "")))
+            except ValueError as error:
+                raise BackendFailure(f"the gres preset {key} names its nodes in a way that "
+                                     f"cannot be read ({error}), so nothing was written") from None
+            settings = dict(_SETTING.findall(carries))
+            alike = (key, *(settings.get(name, "") for name in _APP_KEYS),
+                     "no_consume" in settings)
+            reached.setdefault(alike, set()).update(
+                one["name"] for one in nodes if one["name"] in named or one["group"] in groups)
+    lines = []
+    for alike, names in sorted(reached.items()):
+        if names:
+            lines.append(" ".join(
+                [f"NodeName={fold_nodeset([one['name'] for one in nodes if one['name'] in names])}"]
+                + [f"{name}={value}" for name, value in zip(_APP_KEYS, alike[1:-1]) if value]
+                + ["no_consume"] * alike[-1]))
+    return lines
 
 
 # What each file holds, and whether a key there carries more than one line.
@@ -210,6 +256,7 @@ def initial(configs: dict, manager: str, reset: bool, force: bool = False) -> tu
     reset's texts have our block empty here, to be judged, and are written `carried`.
     """
     held = _held(configs)
+    _not_handed(held, manager, "init", "the slurm files")
     try:
         texts = (dict(INSTALLED) if reset and force
                  else {k: v.decode("utf-8") for k, v in held.items()})
@@ -232,12 +279,14 @@ def restored(configs: dict, manager: str) -> tuple:
     texts are written `carried`.
     """
     held = _held(configs)
+    _not_handed(held, manager, "restore", "the slurm files")
     try:
         kept = {kind: blocks.kept(f"{path}.bkp") for kind, path in configs.items()}
         texts = {kind: _given(data.decode("utf-8"), manager, (manager,))
                  for kind, data in kept.items()}
     except (OSError, UnicodeDecodeError) as error:
         raise ServiceUnavailable(f"the backups cannot be read: {error}") from None
+    _not_handed(kept, manager, "restore", "the backups")
     return texts, held, kept
 
 
@@ -249,6 +298,61 @@ def carried(texts: dict, held: dict, manager: str) -> dict:
     return {kind: blocks.replace(text, manager, blocks.block(
         held[kind].decode("utf-8", "replace"), manager) or "")
             for kind, text in texts.items()}
+
+
+def owner(texts: dict, manager: str) -> str:
+    """
+    Whose the three files are: `luna` where each carries Luna's block and not the
+    configurator's, `configurator` the other way round, "" where they do not agree.
+    """
+    found = {tuple(blocks.block(text, name) is not None for name in (manager, CONFIGURATOR))
+             for text in texts.values()}
+    return {(True, False): "luna", (False, True): "configurator"}.get(
+        found.pop(), "") if len(found) == 1 else ""
+
+
+def _not_handed(data: dict, manager: str, verb: str, what: str) -> None:
+    """
+    Refuses the daemon's own write on files handed to the configurator: it would give them
+    Luna's block beside the configurator's, so slurm reads every node twice.
+    """
+    if owner({k: v.decode("utf-8", "replace") for k, v in data.items()}, manager) == "configurator":
+        raise Conflict(f"{what} are the configurator's ({CONFIGURATOR} blocks), so the {verb} "
+                       f"wrote nothing: {HANDOVER} with `to` luna gives them back to Luna first")
+
+
+def handed(text: str, frm: str, to: str) -> str:
+    """
+    The text with the two marker lines of `frm`'s block naming `to`: all a handover changes.
+    """
+    return re.sub(_MARKER.format(re.escape(frm)), lambda _found: f"#### {to} ", text,
+                  flags=re.MULTILINE)
+
+
+def handover(configs: dict, manager: str, to: str) -> tuple:
+    """
+    (the texts a handover to `to` writes, what each file holds now). Refused where the files
+    are `to`'s already, or not all one owner's, naming what each carries.
+    """
+    held = _held(configs)
+    try:
+        texts = {kind: data.decode("utf-8") for kind, data in held.items()}
+    except UnicodeDecodeError as error:
+        raise BackendFailure(f"the slurm files are not text: {error}") from None
+    whose = owner(texts, manager)
+    if whose == to:
+        raise Conflict(f"the slurm files are {OWNERS[to]} already, so the handover wrote nothing")
+    if not whose:
+        carried = {configs[kind]: " and ".join(name for name in (manager, CONFIGURATOR)
+                                               if blocks.block(text, name) is not None)
+                   for kind, text in texts.items()}
+        raise Conflict("the slurm files are neither all Luna's nor all the configurator's ("
+                       + "; ".join(f"{path} carries {what or 'neither block'}"
+                                   for path, what in carried.items())
+                       + f"): a handover needs all three to carry {manager} or all three "
+                         f"{CONFIGURATOR}, so it wrote nothing")
+    frm, dest = (manager, CONFIGURATOR) if to == "configurator" else (CONFIGURATOR, manager)
+    return {kind: handed(text, frm, dest) for kind, text in texts.items()}, held
 
 
 def _keep(path: str, data: bytes) -> None:

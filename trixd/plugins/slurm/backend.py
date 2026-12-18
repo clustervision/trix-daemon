@@ -771,6 +771,54 @@ class Backend:
         return wrote, held, _states(held["nodes"].decode("utf-8", "replace"),
                                     wrote["nodes"], manager)
 
+    def handover(self, body: dict = None, caller=None, request=None) -> dict:
+        """
+        Hand the three files to the OnDemand Slurm configurator, whose lines then win and
+        which the render leaves alone, or back to Luna, whose nodes the render then writes.
+        Luna's w on the cluster, as a save.
+        """
+        name, person = _person(request, caller, "handover")
+        to = (body or {}).get("to")
+        if to not in configfiles.OWNERS:
+            raise BadRequest("to: configurator or luna, whom the slurm files are handed to")
+        _may(person, "handover", "cluster", ["cluster"], "w")
+        return _run(name, "handover", lambda said: f"to {to}", self.config(), body,
+                    act=self._handed)
+
+    def _handed(self, verb: str, settings: dict, body: dict) -> dict:
+        """
+        The handover, written here as an init is, under the engine's lock and the helper's:
+        the files as they were to each `.bkp` first, then each file's two marker lines
+        renamed, put back where a write fails; handed to Luna, then the render.
+        """
+        files = {"nodes": settings["nodes_file"], "partitions": settings["partitions_file"],
+                 "gres": settings["gres_file"]}
+        with renders().lock:
+            try:
+                with render_lock(settings):
+                    texts, held = configfiles.handover(files, settings["manager"], body["to"])
+                    loaded = body.get("stamp") or {}
+                    stale = [files[kind] for kind in files
+                             if loaded.get(kind) != hashlib.sha256(held[kind]).hexdigest()]
+                    if stale:
+                        raise Conflict(rules.STALE % ", ".join(stale))
+                    try:
+                        configfiles.write_initial(files, texts, held)
+                    except BackendFailure as error:
+                        unrestored = _restore({files[kind]: held[kind] for kind in files})
+                        state = (f"{', '.join(unrestored)} could not be put back"
+                                 if unrestored else "the three files are as they were")
+                        raise BackendFailure(f"{error}; {state}") from None
+            except NotNow:
+                raise Conflict("another Slurm change holds the slurm files, so the handover "
+                               "wrote nothing: try again") from None
+            answer = {"owner": body["to"]}
+            if body["to"] == "luna":
+                answer["rendered"] = _rendered()
+            now = _contents(files.values())
+            return {**answer, "stamp": {kind: hashlib.sha256(now[path] or b"").hexdigest()
+                                        for kind, path in files.items()}}
+
     def apply(self, caller=None, request=None) -> dict:
         """
         Make slurm read the files again.
@@ -791,6 +839,22 @@ class Backend:
         """
         The render proper, under the lock.
         """
+        files = {
+            "nodes": settings["nodes_file"],
+            "partitions": settings["partitions_file"],
+            "gres": settings["gres_file"],
+        }
+        # Handed to the configurator, the files carry its lines, which win over Luna's: the
+        # render writes nothing until the handover gives them back.
+        found = _contents(files.values())
+        held = {kind: (found[path] or b"").decode("utf-8", "replace")
+                for kind, path in files.items()}
+        if configfiles.owner(held, settings["manager"]) == "configurator":
+            LOGGER.info("the slurm files are the configurator's (%s blocks), so the render "
+                        "wrote nothing: %s with `to` luna gives them back",
+                        configfiles.CONFIGURATOR, configfiles.HANDOVER)
+            return {"files": [], "owner": "configurator"}
+
         fullset = node_set()
         if not fullset:
             LOGGER.info("no nodes yet, so nothing to write")
@@ -812,11 +876,6 @@ class Backend:
                          "there is nothing to configure slurm with")
             return {"nodes": 0, "files": [], "skipped": skipped}
 
-        files = {
-            "nodes": settings["nodes_file"],
-            "partitions": settings["partitions_file"],
-            "gres": settings["gres_file"],
-        }
         before = _contents(files.values())
         _resolvable(fullset, before[files["nodes"]])
         configfiles.write_all(fullset, files, settings["manager"])
