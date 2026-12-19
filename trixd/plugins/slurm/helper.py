@@ -458,6 +458,11 @@ def _judged(files: dict, request: dict, texts: dict) -> tuple:
         before = {k: v.decode("utf-8") for k, v in old.items()}
     except UnicodeDecodeError as error:
         raise Refused(409, f"the Slurm files are not text the helper reads: {error}") from None
+    if request.get("mode") == "restore":
+        now, then = _owner(before), _owner(texts)
+        if now and then and now != then:
+            raise Refused(409, f"the backups are from before the handover to {now}: hand the "
+                               f"files back to {then} to use them")
     views = {k: _view(t) for k, t in before.items()}
     nodes = before["nodes"], texts["nodes"]
     if all(views.values()):  # the configurator's files: its own lines, none of the editor's rules
@@ -476,6 +481,15 @@ def _judged(files: dict, request: dict, texts: dict) -> tuple:
     if problems:
         raise Refused(400, "slurmlint: " + "; ".join(problems))
     return old, sorted(rules.states_changed(*nodes))
+
+
+def _owner(texts: dict) -> str:
+    """Whose the three texts are, as a person reads it: the configurator's, Luna's, or ""."""
+    if all(_view(t) for t in texts.values()):
+        return "the configurator"
+    if all("TrinityX" in rules.split(t)[1] for t in texts.values()):
+        return "Luna"
+    return ""
 
 
 def _view(text: str) -> str:

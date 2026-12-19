@@ -1535,6 +1535,23 @@ def test_a_handover_renames_the_markers_and_nothing_else_and_back(slurm, monkeyp
         ("trixd", "slurm handover", "to configurator"), ("trixd", "slurm handover", "to luna")]
 
 
+@pytest.mark.parametrize("to, before", [("configurator", "the configurator"),
+                                         ("luna", "Luna")])
+def test_a_restore_after_a_handover_says_the_backups_are_the_other_owners(slurm, to, before):
+    """
+    A handover keeps the files as they were as the backups, under the other owner's markers:
+    a restore of them is refused saying so, and writes nothing.
+    """
+    _init(slurm)
+    if to == "luna":
+        _handover(slurm, "configurator")
+    _handover(slurm, to)
+    six = _six(slurm)
+    refused = _refusal(lambda: _restore(slurm, force=False))
+    assert _six(slurm) == six, "a restore across a handover wrote"
+    assert f"the backups are from before the handover to {before}" in refused, refused
+
+
 def _both_blocks(slurm) -> None:
     """
     The gres file carrying the configurator's block beside Luna's.
