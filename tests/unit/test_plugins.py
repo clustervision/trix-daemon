@@ -250,11 +250,18 @@ def test_the_scaffold_writes_a_plugin_that_loads(rig, tmp_path, client, headers)
     """
     The guide says start from something that works, so it has to actually work.
     """
-    from trixd.common.settings import current as settings
+    from trixd.common.settings import ApiSettings, current as settings
     from trixd.core.plugins import loader, scaffold
 
     written = scaffold.new("hello", settings().plugins.directory)
     assert any(path.endswith("manifest.yaml") for path in written)
+
+    # The reload example goes to the default listener, and the contract is in the published docs.
+    defaults = ApiSettings()
+    readme = open(next(path for path in written if path.endswith("README")), encoding="utf-8").read()
+    port = defaults.bind.rsplit(":", 1)[1]
+    assert f"{defaults.protocol}://127.0.0.1:{port}/api/v1/system/plugins/hello/reload" in readme
+    assert "https://docs.clustervision.com/admin/trixd-plugin-guide/" in readme
 
     entry = loader.load(rig, "hello")
     assert entry.state == "loaded"
