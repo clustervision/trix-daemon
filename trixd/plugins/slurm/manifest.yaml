@@ -367,7 +367,8 @@ endpoints:
       counts every node in `judged` (preview with `force` answers them). A backup is read
       only as a plain file of at most 4 MiB, never through a link. A forced restore is refused
       409 where the files or the backups are the configurator's: it would give them Luna's
-      block beside the configurator's, so they are handed back to Luna first.
+      block beside the configurator's, so they are handed back to Luna first. A restore of
+      backups a handover left, the other owner's, is refused 409 naming the handover.
     response:
       description: The files' new stamp, and for a forced restore whether the render then wrote
       example: {stamp: {nodes: 9f86d08..., partitions: 60303ae..., gres: fd61a03...}}
@@ -375,7 +376,8 @@ endpoints:
       400: '`judged` (at most 4096 nodes), or slurmlint''s lines'
       401: As a save
       403: As a save
-      409: As a save; a forced restore also where the files or the backups are the configurator's
+      409: As a save; backups from before a handover; a forced restore also where the files or
+        the backups are the configurator's
       502: As a save; a forced restore that could not write says which of the six are not put back
       503: A backup cannot be read, or as a save; or Luna did not answer
 
