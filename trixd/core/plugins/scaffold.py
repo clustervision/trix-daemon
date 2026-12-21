@@ -40,7 +40,7 @@ NAME_RULE = re.compile(PLUGIN_NAME_PATTERN)
 MANIFEST: str = '''plugin: {name}
 backend: backend
 description: >
-  What this plugin is for. One or two lines; it reaches the published document.
+  What this plugin is for. One or two lines.
 schemas:
   setting:
     value: {{type: string}}
@@ -105,13 +105,17 @@ README: str = '''{name}
 A plugin for trixd. The manifest declares the endpoints; the backend answers
 them. Drop this directory into the plugins directory the ini names and reload:
 
-    curl -X POST http://<controller>:7071/api/v1/system/plugins/{name}/reload \\
+    curl -X POST https://127.0.0.1:7070/api/v1/system/plugins/{name}/reload \\
          -H "x-access-tokens: $TOKEN"
+
+The API answers on the controller's own address too, for a client on another
+machine.
 
 The daemon does not restart. If the manifest is wrong the call answers 409 and
 says why, and whatever was already serving keeps serving.
 
-See docs/writing-a-plugin.md in the trix-daemon repository for the contract.
+See "Writing a trixd plugin" in the TrinityX documentation for the contract:
+https://docs.clustervision.com/admin/trixd-plugin-guide/
 '''
 
 
