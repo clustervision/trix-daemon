@@ -67,6 +67,21 @@
             ],
             "title": "Alertmanager Url"
           },
+          "config_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Alertmanager's configuration file on this controller, which the configuration routes read and write\n",
+            "examples": [
+              "/trinity/local/etc/prometheus_alertmanager/alertmanager.yml"
+            ],
+            "title": "Config File"
+          },
           "credentials_file": {
             "anyOf": [
               {
@@ -84,6 +99,196 @@
           }
         },
         "title": "AlertmanagerConfig",
+        "type": "object"
+      },
+      "AlertmanagerConfiguration": {
+        "properties": {
+          "global": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The settings every receiver starts from, such as the mail server",
+            "examples": [
+              {
+                "resolve_timeout": "5m",
+                "smtp_smarthost": "localhost:25"
+              }
+            ],
+            "title": "Global"
+          },
+          "inhibit_rules": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which alerts keep which others quiet. A list, so it is replaced whole",
+            "examples": [
+              [
+                {
+                  "equal": [
+                    "hostname"
+                  ],
+                  "source_matchers": [
+                    "severity=\"critical\""
+                  ],
+                  "target_matchers": [
+                    "severity=\"warning\""
+                  ]
+                }
+              ]
+            ],
+            "title": "Inhibit Rules"
+          },
+          "mute_time_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The older name of time_intervals, which Alertmanager still reads",
+            "examples": [
+              [
+                {
+                  "name": "weekend",
+                  "time_intervals": [
+                    {
+                      "weekdays": [
+                        "saturday",
+                        "sunday"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            ],
+            "title": "Mute Time Intervals"
+          },
+          "receivers": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who is told and how. A list, so it is replaced whole",
+            "examples": [
+              [
+                {
+                  "email_configs": [
+                    {
+                      "to": "admin@cluster.example"
+                    }
+                  ],
+                  "name": "default"
+                }
+              ]
+            ],
+            "title": "Receivers"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which receiver an alert goes to, as a tree of routes",
+            "examples": [
+              {
+                "group_by": [
+                  "alertname"
+                ],
+                "receiver": "default",
+                "repeat_interval": "4h"
+              }
+            ],
+            "title": "Route"
+          },
+          "templates": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The template files Alertmanager loads. rootus only",
+            "examples": [
+              [
+                "/trinity/local/etc/prometheus_alertmanager/templates/*.tmpl"
+              ]
+            ],
+            "title": "Templates"
+          },
+          "time_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Named spans of time a route is muted or active in. A list, so it is replaced whole",
+            "examples": [
+              [
+                {
+                  "name": "nights",
+                  "time_intervals": [
+                    {
+                      "times": [
+                        {
+                          "end_time": "24:00",
+                          "start_time": "21:00"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            ],
+            "title": "Time Intervals"
+          }
+        },
+        "title": "AlertmanagerConfiguration",
         "type": "object"
       },
       "AlertmanagerExpire": {
@@ -2404,7 +2609,7 @@
     },
     "/api/v1/alertmanager/config": {
       "get": {
-        "description": "`alertmanager_url` is where Alertmanager answers on this controller and\n`credentials_file` is the file its password is read from. That file is named for the\naccount the password belongs to, so `/etc/trinity/passwords/prometheus/admin.txt` is\nthe account `admin` and nothing names it separately. The password itself is never held\nhere and never answered.\n\nAlertmanager is asked over TLS with its certificate verified: http is upgraded to\nhttps where Alertmanager asks for it, and the loopback address, which a controller\ncertificate does not carry, is asked unverified for an hour at a time.\n\n**Access:** reader or above: reader, operator, manager and rootus",
+        "description": "`alertmanager_url` is where Alertmanager answers on this controller, `config_file` is\nits configuration file, which `GET /api/v1/alertmanager/configuration` reads, and\n`credentials_file` is the file its password is read from. That file is named for the\naccount the password belongs to, so `/etc/trinity/passwords/prometheus/admin.txt` is\nthe account `admin` and nothing names it separately. The password itself is never held\nhere and never answered.\n\nAlertmanager is asked over TLS with its certificate verified: http is upgraded to\nhttps where Alertmanager asks for it, and the loopback address, which a controller\ncertificate does not carry, is asked unverified for an hour at a time.\n\n**Access:** reader or above: reader, operator, manager and rootus",
         "operationId": "alertmanager_config_get_api_v1_alertmanager_config_get",
         "responses": {
           "200": {
@@ -2412,6 +2617,7 @@
               "application/json": {
                 "example": {
                   "alertmanager_url": "https://localhost:9093",
+                  "config_file": "/trinity/local/etc/prometheus_alertmanager/alertmanager.yml",
                   "credentials_file": "/etc/trinity/passwords/prometheus/admin.txt"
                 },
                 "schema": {}
@@ -2462,7 +2668,7 @@
         "x-trixd-minimum": "reader"
       },
       "patch": {
-        "description": "Send either setting; the one left out keeps its value. rootus only, because the daemon\nreads `credentials_file` as root and presents what it finds there to\n`alertmanager_url`. Point it at a file named for the account whose password it holds:\na file named for something that is not an account, such as a salt or a passphrase,\nproduces an account Alertmanager will refuse.\n\n**Access:** rootus only: the account trixd.ini names, and the other controller of a pair",
+        "description": "Send any of the settings; one left out keeps its value. rootus only, because the daemon\nreads `credentials_file` as root and presents what it finds there to\n`alertmanager_url`, and reads and writes `config_file` as root. Point\n`credentials_file` at a file named for the account whose password it holds: a file\nnamed for something that is not an account, such as a salt or a passphrase, produces\nan account Alertmanager will refuse.\n\n**Access:** rootus only: the account trixd.ini names, and the other controller of a pair",
         "operationId": "alertmanager_config_patch_api_v1_alertmanager_config_patch",
         "requestBody": {
           "content": {
@@ -2487,12 +2693,13 @@
               "application/json": {
                 "example": {
                   "alertmanager_url": "https://localhost:9093",
+                  "config_file": "/trinity/local/etc/prometheus_alertmanager/alertmanager.yml",
                   "credentials_file": "/etc/trinity/passwords/prometheus/admin.txt"
                 },
                 "schema": {}
               }
             },
-            "description": "Both settings as now held"
+            "description": "The settings as now held"
           },
           "401": {
             "content": {
@@ -2545,6 +2752,235 @@
         ],
         "x-trixd-access": "role",
         "x-trixd-minimum": "rootus"
+      }
+    },
+    "/api/v1/alertmanager/configuration": {
+      "get": {
+        "description": "The file Alertmanager on this controller runs from, as a document: `global`,\n`route`, `receivers` and whatever else it holds. Each controller of a pair has a\nfile of its own, and this is the one of the controller that was asked.\n\nEvery secret reads `<secret>`, whoever asks: a password, a token, a key, an address\nthat is itself the credential such as a Slack or webhook URL, and any address that\ncarries an account and a password. A setting is hidden by how its name ends, so a\npath such as `smtp_auth_password_file` is shown and an unknown `..._token` is not.\n\n**Access:** reader or above: reader, operator, manager and rootus",
+        "operationId": "alertmanager_configuration_get_api_v1_alertmanager_configuration_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "global": {
+                    "resolve_timeout": "5m",
+                    "smtp_auth_password": "<secret>",
+                    "smtp_from": "alertmanager@controller1.cluster",
+                    "smtp_smarthost": "localhost:25"
+                  },
+                  "receivers": [
+                    {
+                      "email_configs": [
+                        {
+                          "to": "admin@cluster.example"
+                        }
+                      ],
+                      "name": "default",
+                      "webhook_configs": [
+                        {
+                          "send_resolved": true,
+                          "url": "<secret>"
+                        }
+                      ]
+                    }
+                  ],
+                  "route": {
+                    "group_by": [
+                      "alertname"
+                    ],
+                    "receiver": "default",
+                    "repeat_interval": "4h"
+                  }
+                },
+                "schema": {}
+              }
+            },
+            "description": "The configuration as held"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "message": "a valid token is missing"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No token, or one that is not valid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "message": "this needs manager; you hold reader"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The caller's role is below this route's minimum"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The file could not be read, or does not hold a configuration"
+          }
+        },
+        "security": [
+          {
+            "token": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Alertmanager's configuration on this controller, with its secrets hidden",
+        "tags": [
+          "alertmanager"
+        ],
+        "x-trixd-access": "role",
+        "x-trixd-minimum": "reader"
+      },
+      "patch": {
+        "description": "Send the part to change, under the names the file uses. A mapping is merged into the\none held, at every depth: a setting left out keeps its value, and `null` removes it.\nA list is replaced whole, so send `receivers` complete to change one receiver. A\nsection is removed only from inside it: a top-level `null` is a section not sent.\n\nA secret is sent back as it was read. `<secret>` keeps the value held in that place:\na receiver is found by its `name`, and an entry without one, such as a\n`webhook_configs` entry, by being sent as it was shown, or by being the only one\nleft. Where that cannot be told the call is refused and names the place; send the\nsecret itself there.\n\nThe result is checked with `amtool check-config` before anything is written. What\namtool refuses is a 400 and the file stays as it was. amtool takes anything\nAlertmanager can load, so a setting that is valid and wrong - an address that does\nnot exist - is written as sent. The file as it was is kept beside it as `.bkp`,\none copy, and Alertmanager is then told to load the file. `reloaded` says whether\nit did: `ok: false` with a `message` is a file that is written and not yet in use.\nSending the same change again writes nothing, `written: false`, and reloads again.\nThe file is written afresh, so comments in it are not kept.\n\n**The change is made on the other controller too, to its own file.** It is the\nchange that is sent and not the result, so what the two files differ in, such as\n`smtp_from`, stays different. Sending back the whole document one controller\nanswered makes both controllers the same, that setting included.\n\nA manager may not add or change a setting that names a file Alertmanager reads -\nany `..._file`, or `templates` - nor move one to another receiver, because\nAlertmanager sends what it reads there to the receiver. That is 403; rootus may.\n\n**Access:** manager or above: manager and rootus",
+        "operationId": "alertmanager_configuration_patch_api_v1_alertmanager_configuration_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": {
+                  "value": {
+                    "global": {
+                      "smtp_auth_password": "<secret>",
+                      "smtp_smarthost": "mail.cluster.example:587"
+                    }
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/AlertmanagerConfiguration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "configuration": {
+                    "global": {
+                      "resolve_timeout": "5m",
+                      "smtp_auth_password": "<secret>",
+                      "smtp_from": "alertmanager@controller1.cluster",
+                      "smtp_smarthost": "mail.cluster.example:587"
+                    },
+                    "receivers": [
+                      {
+                        "email_configs": [
+                          {
+                            "to": "admin@cluster.example"
+                          }
+                        ],
+                        "name": "default"
+                      }
+                    ],
+                    "route": {
+                      "group_by": [
+                        "alertname"
+                      ],
+                      "receiver": "default",
+                      "repeat_interval": "4h"
+                    }
+                  },
+                  "reloaded": {
+                    "ok": true
+                  },
+                  "written": true
+                },
+                "schema": {}
+              }
+            },
+            "description": "Whether the file was written, whether Alertmanager loaded it, and the configuration as now held"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "amtool refuses the configuration, in which case the answer carries its words, or a `<secret>` was sent where no held value can be told to belong"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "message": "a valid token is missing"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No token, or one that is not valid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "A manager added, changed or moved a setting that names a file Alertmanager reads"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The file could not be read or written, or amtool could not be run"
+          }
+        },
+        "security": [
+          {
+            "token": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change Alertmanager's configuration, on both controllers",
+        "tags": [
+          "alertmanager"
+        ],
+        "x-trixd-access": "role",
+        "x-trixd-minimum": "manager"
       }
     },
     "/api/v1/alertmanager/silences": {

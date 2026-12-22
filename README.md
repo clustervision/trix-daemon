@@ -91,7 +91,7 @@ lowest role it admits.
 | slurm | slurm's node and partition configuration, computed from the node list |
 | genders | the genders file, computed from the node list |
 | osimage | building an OS image tree for `luna osimage create`, as a child process of the daemon, with the progress told to Luna's status stream and the pack then asked of Luna |
-| alertmanager | silencing alerts before a node is worked on, the alerts a silence quietens, and whether the two Alertmanagers of a pair have found each other |
+| alertmanager | silencing alerts before a node is worked on, the alerts a silence quietens, whether the two Alertmanagers of a pair have found each other, and reading and changing Alertmanager's configuration file, with its secrets hidden |
 | fabric | the InfiniBand topology this controller's HCA scans, each HCA named as Luna names its node, and each HCA port's error counters; one scan, held in memory, serves every reader. InfiniBand is read; an Omni-Path adapter is recognised but not read yet |
 
 **A booting node never depends on trixd.** Nothing this daemon serves sits on the boot

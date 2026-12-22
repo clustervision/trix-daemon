@@ -24,7 +24,10 @@ description: >
   caller supplied. Silences are not replicated - the two Alertmanagers gossip them
   between themselves - so one made here is on both within seconds. The alerts are the
   one read here with somewhere else to go: Prometheus answers them while Alertmanager
-  is away, and the answer says which of the two it came from.
+  is away, and the answer says which of the two it came from. The configuration is
+  Alertmanager's own file, which each controller holds for itself: it is read with its
+  secrets hidden, and a change of it is checked, written, loaded and made on the other
+  controller as well.
 
 schemas:
   silence:
@@ -74,6 +77,54 @@ schemas:
         belongs to. A path rather than the password itself, so the secret stays out of the
         settings the pair replicates
       example: /etc/trinity/passwords/prometheus/admin.txt
+    config_file:
+      type: string
+      optional: true
+      description: >
+        Alertmanager's configuration file on this controller, which the configuration
+        routes read and write
+      example: /trinity/local/etc/prometheus_alertmanager/alertmanager.yml
+  configuration:
+    global:
+      type: object
+      optional: true
+      description: The settings every receiver starts from, such as the mail server
+      example: {resolve_timeout: 5m, smtp_smarthost: "localhost:25"}
+    route:
+      type: object
+      optional: true
+      description: Which receiver an alert goes to, as a tree of routes
+      example: {receiver: default, group_by: [alertname], repeat_interval: 4h}
+    receivers:
+      type: array
+      items: object
+      optional: true
+      description: Who is told and how. A list, so it is replaced whole
+      example: [{name: default, email_configs: [{to: admin@cluster.example}]}]
+    inhibit_rules:
+      type: array
+      items: object
+      optional: true
+      description: Which alerts keep which others quiet. A list, so it is replaced whole
+      example: [{source_matchers: [severity="critical"], target_matchers: [severity="warning"], equal: [hostname]}]
+    templates:
+      type: array
+      items: string
+      optional: true
+      description: The template files Alertmanager loads. rootus only
+      example: [/trinity/local/etc/prometheus_alertmanager/templates/*.tmpl]
+    time_intervals:
+      type: array
+      items: object
+      optional: true
+      description: Named spans of time a route is muted or active in. A list, so it is replaced whole
+      example: [{name: nights, time_intervals: [{times: [{start_time: "21:00", end_time: "24:00"}]}]}]
+    mute_time_intervals:
+      type: array
+      items: object
+      optional: true
+      description: The older name of time_intervals, which Alertmanager still reads
+      example: [{name: weekend, time_intervals: [{weekdays: ["saturday", "sunday"]}]}]
 
 endpoints:
   - path: silences
@@ -238,7 +289,8 @@ endpoints:
     handler: config
     summary: Where this plugin reaches Alertmanager, and what it signs in with
     description: |
-      `alertmanager_url` is where Alertmanager answers on this controller and
+      `alertmanager_url` is where Alertmanager answers on this controller, `config_file` is
+      its configuration file, which `GET /api/v1/alertmanager/configuration` reads, and
       `credentials_file` is the file its password is read from. That file is named for the
       account the password belongs to, so `/etc/trinity/passwords/prometheus/admin.txt` is
       the account `admin` and nothing names it separately. The password itself is never held
@@ -249,23 +301,106 @@ endpoints:
       certificate does not carry, is asked unverified for an hour at a time.
     response:
       description: The settings as held
-      example: {alertmanager_url: "https://localhost:9093", credentials_file: /etc/trinity/passwords/prometheus/admin.txt}
+      example: {alertmanager_url: "https://localhost:9093", credentials_file: /etc/trinity/passwords/prometheus/admin.txt, config_file: /trinity/local/etc/prometheus_alertmanager/alertmanager.yml}
 
   - path: config
     methods: [PATCH]
-    # rootus: the daemon runs as root, so the file this names is a file root can read and
-    # the address is where its contents are then sent.
+    # rootus: the daemon runs as root, so a file this names is one root can read or write,
+    # and the address is where the credential is then sent.
     minimum: rootus
     handler: config
     schema: config
     summary: Change where this plugin reaches Alertmanager, or what it signs in with
     description: |
-      Send either setting; the one left out keeps its value. rootus only, because the daemon
+      Send any of the settings; one left out keeps its value. rootus only, because the daemon
       reads `credentials_file` as root and presents what it finds there to
-      `alertmanager_url`. Point it at a file named for the account whose password it holds:
-      a file named for something that is not an account, such as a salt or a passphrase,
-      produces an account Alertmanager will refuse.
+      `alertmanager_url`, and reads and writes `config_file` as root. Point
+      `credentials_file` at a file named for the account whose password it holds: a file
+      named for something that is not an account, such as a salt or a passphrase, produces
+      an account Alertmanager will refuse.
     request_example: {alertmanager_url: "https://localhost:9093"}
     response:
-      description: Both settings as now held
-      example: {alertmanager_url: "https://localhost:9093", credentials_file: /etc/trinity/passwords/prometheus/admin.txt}
+      description: The settings as now held
+      example: {alertmanager_url: "https://localhost:9093", credentials_file: /etc/trinity/passwords/prometheus/admin.txt, config_file: /trinity/local/etc/prometheus_alertmanager/alertmanager.yml}
+
+  - path: configuration
+    methods: [GET]
+    minimum: reader
+    handler: configuration
+    summary: Alertmanager's configuration on this controller, with its secrets hidden
+    description: |
+      The file Alertmanager on this controller runs from, as a document: `global`,
+      `route`, `receivers` and whatever else it holds. Each controller of a pair has a
+      file of its own, and this is the one of the controller that was asked.
+
+      Every secret reads `<secret>`, whoever asks: a password, a token, a key, an address
+      that is itself the credential such as a Slack or webhook URL, and any address that
+      carries an account and a password. A setting is hidden by how its name ends, so a
+      path such as `smtp_auth_password_file` is shown and an unknown `..._token` is not.
+    response:
+      description: The configuration as held
+      example:
+        global: {resolve_timeout: 5m, smtp_smarthost: "localhost:25", smtp_from: alertmanager@controller1.cluster, smtp_auth_password: <secret>}
+        route: {receiver: default, group_by: [alertname], repeat_interval: 4h}
+        receivers:
+          - name: default
+            email_configs: [{to: admin@cluster.example}]
+            webhook_configs: [{url: <secret>, send_resolved: true}]
+    errors:
+      502: The file could not be read, or does not hold a configuration
+
+  - path: configuration
+    methods: [PATCH]
+    replicate: true
+    # manager, and not rootus as `config` is: nothing here names a file or a command,
+    # except the paths Alertmanager reads, which the handler leaves to rootus.
+    minimum: manager
+    handler: configuration
+    schema: configuration
+    summary: Change Alertmanager's configuration, on both controllers
+    description: |
+      Send the part to change, under the names the file uses. A mapping is merged into the
+      one held, at every depth: a setting left out keeps its value, and `null` removes it.
+      A list is replaced whole, so send `receivers` complete to change one receiver. A
+      section is removed only from inside it: a top-level `null` is a section not sent.
+
+      A secret is sent back as it was read. `<secret>` keeps the value held in that place:
+      a receiver is found by its `name`, and an entry without one, such as a
+      `webhook_configs` entry, by being sent as it was shown, or by being the only one
+      left. Where that cannot be told the call is refused and names the place; send the
+      secret itself there.
+
+      The result is checked with `amtool check-config` before anything is written. What
+      amtool refuses is a 400 and the file stays as it was. amtool takes anything
+      Alertmanager can load, so a setting that is valid and wrong - an address that does
+      not exist - is written as sent. The file as it was is kept beside it as `.bkp`,
+      one copy, and Alertmanager is then told to load the file. `reloaded` says whether
+      it did: `ok: false` with a `message` is a file that is written and not yet in use.
+      Sending the same change again writes nothing, `written: false`, and reloads again.
+      The file is written afresh, so comments in it are not kept.
+
+      **The change is made on the other controller too, to its own file.** It is the
+      change that is sent and not the result, so what the two files differ in, such as
+      `smtp_from`, stays different. Sending back the whole document one controller
+      answered makes both controllers the same, that setting included.
+
+      A manager may not add or change a setting that names a file Alertmanager reads -
+      any `..._file`, or `templates` - nor move one to another receiver, because
+      Alertmanager sends what it reads there to the receiver. That is 403; rootus may.
+    request_example:
+      global: {smtp_smarthost: "mail.cluster.example:587", smtp_auth_password: <secret>, smtp_require_tls: null}
+    response:
+      description: Whether the file was written, whether Alertmanager loaded it, and the configuration as now held
+      example:
+        written: true
+        reloaded: {ok: true}
+        configuration:
+          global: {resolve_timeout: 5m, smtp_smarthost: "mail.cluster.example:587", smtp_from: alertmanager@controller1.cluster, smtp_auth_password: <secret>}
+          route: {receiver: default, group_by: [alertname], repeat_interval: 4h}
+          receivers:
+            - name: default
+              email_configs: [{to: admin@cluster.example}]
+    errors:
+      400: amtool refuses the configuration, in which case the answer carries its words, or a `<secret>` was sent where no held value can be told to belong
+      403: A manager added, changed or moved a setting that names a file Alertmanager reads
+      502: The file could not be read or written, or amtool could not be run

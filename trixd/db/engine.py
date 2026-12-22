@@ -113,6 +113,9 @@ def start(url: str) -> Engine:
     path = _sqlite_path(url)
     if path and os.path.dirname(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
+    if path:
+        # Made for its owner alone; SQLite gives its -wal and -shm files the same mode.
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
     migrate(url)
     _engine = create_engine(url, future=True,
                             pool_size=CALLERS + OWN_THREADS, max_overflow=0,
