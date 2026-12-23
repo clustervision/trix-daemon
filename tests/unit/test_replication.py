@@ -3557,3 +3557,319 @@ def test_done_rows_are_pruned_on_the_hour_across_a_clock_change(rig, monkeypatch
             "a row done an hour and a half ago was kept"
     finally:
         handle.close()
+
+
+def _replicating_routes() -> list:
+    """
+    Every replicating verb the shipped plugins declare, as (plugin, path, verb, the names
+    its path carries): read from the manifests, so a route added later is asked as well.
+    """
+    import glob
+    import os
+    import re
+
+    import trixd
+    from trixd.core.plugins import manifest as manifests
+
+    found = []
+    for path in sorted(glob.glob(os.path.join(os.path.dirname(trixd.__file__), "plugins",
+                                              "*", "manifest.yaml"))):
+        parsed = manifests.parse(manifests.read_yaml(path))
+        for endpoint in parsed.endpoints:
+            if endpoint.replicate:
+                found += [(parsed.plugin, endpoint.path, verb.upper(),
+                           re.findall(r"<([^>]+)>", endpoint.path))
+                          for verb in endpoint.methods]
+    return found
+
+
+def _nameless_route() -> tuple:
+    """
+    One shipped replicating route whose path names nothing, as (plugin, path, verb).
+    """
+    nameless = [route[:3] for route in _replicating_routes() if not route[3]]
+    assert nameless, "no shipped endpoint replicates a path that names nothing"
+    return nameless[0]
+
+
+def _owed_rows() -> list:
+    """
+    What the outbox holds, as (request, state) in the order it would be offered.
+    """
+    handle = database.session()
+    try:
+        return [(row.request_id, row.state) for row in handle.scalars(
+            select(models.Outbox).order_by(models.Outbox.created, models.Outbox.id)).all()]
+    finally:
+        handle.close()
+
+
+def _a_pass_later(seconds: int = 600) -> None:
+    """
+    The sweep's next pass: what is owed has waited out its backoff.
+    """
+    from datetime import timedelta
+
+    handle = database.session()
+    try:
+        for row in handle.scalars(select(models.Outbox)).all():
+            row.created -= timedelta(seconds=seconds)
+            if row.finished:
+                row.finished -= timedelta(seconds=seconds)
+        handle.commit()
+    finally:
+        handle.close()
+
+
+@contextlib.contextmanager
+def _a_peer(monkeypatch, answer):
+    """
+    One peer whose answer to each offer is `answer(request_id)`: an outbox state, or None
+    for a peer that is away. Yields the requests it was offered, in order.
+    """
+    from trixd.core.replication import outbox
+
+    offered = []
+
+    def send(peer, row, may_sign_in=True):
+        """
+        What `_send` answers, without a socket.
+        """
+        state = answer(row.request_id)
+        if state is None:
+            return outbox.QUEUED, "connection refused", outbox.NO_ANSWER
+        offered.append(row.request_id)
+        return state, "" if state == outbox.DONE else "400: malformed", outbox.ANSWERED
+
+    monkeypatch.setattr(outbox, "peers", lambda: ["ctrl2"])
+    monkeypatch.setattr(outbox, "_send", send)
+    outbox._failures.clear()
+    outbox._open.clear()
+    try:
+        yield offered
+    finally:
+        outbox._failures.clear()
+        outbox._open.clear()
+
+
+def test_a_later_call_never_reaches_the_peer_before_an_earlier_one(rig, monkeypatch):
+    """
+    Two calls with different bodies to one replicating endpoint reach the peer in the order
+    they were made, whether or not the path names anything: the peer keeps the last body it
+    applies, so the earlier one arriving late leaves it with the older value and both rows
+    done. Asked of every shipped replicating route.
+    """
+    from trixd.core.replication import outbox
+
+    routes = _replicating_routes()
+    assert [route for route in routes if not route[3]], \
+        "no shipped endpoint replicates a path that names nothing, so that half is unchecked"
+    for plugin, path, verb, names in routes:
+        variables = {name: "node001" for name in names}
+        up = []
+        with _a_peer(monkeypatch, lambda request: outbox.DONE if up else None) as offered:
+            outbox.replicate(plugin, path, verb, variables, {"value": 1}, {}, "first",
+                             "tester")
+            up.append(True)
+            outbox.replicate(plugin, path, verb, variables, {"value": 2}, {}, "second",
+                             "tester")
+            _a_pass_later()
+            outbox.drain("ctrl2")
+        assert offered == ["first", "second"], \
+            f"{verb} {plugin}/{path} reached the peer as {offered}: it keeps the older body"
+        assert _owed_rows() == [("first", outbox.DONE), ("second", outbox.DONE)], _owed_rows()
+        handle = database.session()
+        handle.execute(models.Outbox.__table__.delete())
+        handle.commit()
+        handle.close()
+
+
+class _Answer:
+    """
+    What the apply route answers: a status, and what the handler returned.
+    """
+
+    def __init__(self, status_code: int, result: dict) -> None:
+        """
+        One answer.
+        """
+        self.status_code = status_code
+        self.text = "the peer's own words"
+        self.result = result
+
+    def json(self) -> dict:
+        """
+        The body the sender reads the handler's answer out of.
+        """
+        return {"applied": "a call", "origin": "tester", "result": self.result}
+
+
+@pytest.mark.parametrize("unwilling", [
+    _Answer(200, {"skipped": "1 of 2 entries not applied: not a node Luna knows"}),
+    _Answer(503, {}),
+], ids=["declined", "503"])
+def test_a_call_behind_one_the_peer_did_not_take_waits_for_it(rig, monkeypatch, unwilling):
+    """
+    A peer that answers for a call and does not apply it is offered that call again, so a
+    later one with another body sent meanwhile is overwritten by the retry: no outage is
+    needed, one entry of a batch the peer cannot apply is enough. Through the real sender,
+    so a decline in the body and a 5xx are each read as the peer says them.
+    """
+    from trixd.core.replication import outbox
+
+    plugin, path, verb = _nameless_route()
+    taking, posted = [], []
+
+    def post(url, **sent):
+        """
+        The peer: unwilling for the first call until it is taking, and taking the rest.
+        """
+        request = sent["json"]["request_id"]
+        if request == "first" and not taking:
+            return unwilling
+        posted.append(request)
+        return _Answer(200, {"changed": True})
+
+    monkeypatch.setattr(outbox, "peers", lambda: ["ctrl2"])
+    monkeypatch.setattr(outbox, "trust", lambda: False)
+    monkeypatch.setattr(outbox, "peer_token", lambda peer, renew=False: "a-token")
+    monkeypatch.setattr(outbox, "held_token", lambda peer: "a-token")
+    monkeypatch.setattr(outbox.requests, "post", post)
+    outbox._failures.clear()
+    outbox._open.clear()
+    try:
+        outbox.replicate(plugin, path, verb, {}, {"value": 1}, {}, "first", "tester")
+        assert _owed_rows() == [("first", outbox.QUEUED)], \
+            f"the precondition: the first call is still owed, not {_owed_rows()}"
+        outbox.replicate(plugin, path, verb, {}, {"value": 2}, {}, "second", "tester")
+        taking.append(True)
+        _a_pass_later()
+        outbox.drain("ctrl2")
+    finally:
+        outbox._failures.clear()
+        outbox._open.clear()
+    assert posted == ["first", "second"], \
+        f"the peer applied {posted}, so it holds the older body and both rows read done"
+
+
+def test_a_call_given_up_on_lets_the_later_ones_go_in_that_pass(rig, monkeypatch):
+    """
+    The hold behind a call the peer keeps declining ends with the pass that gives up on it:
+    a refused row is never sent again, so nothing can arrive after what follows it, and
+    holding on would leave the peer without the later calls until somebody made another.
+    """
+    from trixd.core.replication import outbox
+
+    plugin, path, verb = _nameless_route()
+    with _a_peer(monkeypatch, lambda request: outbox.DONE) as offered:
+        declined = (outbox.QUEUED, f"{outbox.DECLINED}: not a node Luna knows",
+                    outbox.ANSWERED)
+        taken = (outbox.DONE, "", outbox.ANSWERED)
+        monkeypatch.setattr(outbox, "_send", lambda peer, row, may_sign_in=True: (
+            offered.append(row.request_id) or (declined if row.request_id == "first"
+                                               else taken)))
+        outbox.replicate(plugin, path, verb, {}, {"value": 1}, {}, "first", "tester")
+        outbox.replicate(plugin, path, verb, {}, {"value": 2}, {}, "second", "tester")
+        _a_pass_later()
+        outbox.drain("ctrl2")
+        assert offered == ["first", "first"], \
+            f"offered {offered}: the second went while the first was still to be sent again"
+        _a_pass_later(outbox.DECLINED_FOR_SECONDS)
+        result = outbox.drain("ctrl2")
+    assert offered == ["first", "first", "first", "second"], offered
+    assert _owed_rows() == [("first", outbox.FAILED), ("second", outbox.DONE)], _owed_rows()
+    assert result["blocked"] == 0 and result["sent"] == 1, result
+
+
+def test_a_refused_call_that_names_nothing_holds_nothing_and_is_kept(rig, monkeypatch):
+    """
+    What a node's chain does behind a refusal is wrong where the path names nothing: the
+    later bodies do not assume the refused one landed, so one malformed call must not keep
+    them from the peer, be discarded by the next call as if that restated it, nor take them
+    with it when it is let go of.
+    """
+    from trixd.core.replication import outbox
+
+    plugin, path, verb = _nameless_route()
+    up = []
+    with _a_peer(monkeypatch, lambda request: None if not up else outbox.FAILED
+                 if request == "refused" else outbox.DONE) as offered:
+        for request in ("refused", "behind"):
+            outbox.replicate(plugin, path, verb, {}, {"value": request}, {}, request,
+                             "tester")
+        up.append(True)
+        outbox._failures.clear()
+        outbox._open.clear()
+        _a_pass_later()
+        result = outbox.drain("ctrl2")
+        assert offered == ["refused", "behind"] and result["blocked"] == 0, (offered, result)
+        said = outbox.replicate(plugin, path, verb, {}, {"value": "next"}, {}, "next",
+                                "tester")["peers"]
+        assert said == {"ctrl2": outbox.DONE}, said
+        assert ("refused", outbox.FAILED) in _owed_rows(), \
+            f"the next call discarded the refusal, which it does not restate: {_owed_rows()}"
+        up.clear()
+        outbox.replicate(plugin, path, verb, {}, {"value": "later"}, {}, "later", "tester")
+        _a_pass_later(outbox.KEEP_REFUSED)
+        with _outbox_listening() as heard:
+            outbox.drain("ctrl2")
+    assert ("later", outbox.QUEUED) in _owed_rows(), \
+        f"letting go of the refusal took a call that never assumed it: {_owed_rows()}"
+    assert "refused" not in [request for request, _ in _owed_rows()], _owed_rows()
+    let_go = [message for _, message in _outbox_said(heard) if "letting go" in message]
+    assert len(let_go) == 1 and f"is behind for {path} until" in let_go[0], \
+        f"the line does not say what the peer is behind for: {let_go}"
+
+
+def test_the_same_body_again_is_one_row_at_the_end_of_the_order(rig, monkeypatch):
+    """
+    A body sent again replaces its own row and takes the newest place, so off, on, off
+    reaches the peer as on, off: ordering the calls must not undo the collapse, nor leave
+    the repeat where the first one stood.
+    """
+    from trixd.core.replication import outbox
+
+    plugin, path, verb = _nameless_route()
+    up = []
+    with _a_peer(monkeypatch, lambda request: outbox.DONE if up else None) as offered:
+        for request, value in (("off", True), ("on", False), ("off-again", True)):
+            outbox.replicate(plugin, path, verb, {}, {"disabled": value}, {}, request,
+                             "tester")
+            _a_pass_later(1)
+        assert [request for request, _ in _owed_rows()] == ["on", "off-again"], _owed_rows()
+        up.append(True)
+        outbox._failures.clear()
+        outbox._open.clear()
+        _a_pass_later()
+        outbox.drain("ctrl2")
+    assert offered == ["on", "off-again"], offered
+
+
+def test_calls_that_name_nothing_wait_for_their_own_plugin_alone(rig, monkeypatch):
+    """
+    The order is one plugin's: a call still owed for one plugin says nothing about another
+    plugin's, nor about a node of its own, and holding those would make one peer's slow
+    answer for one file a delay for everything this controller sends.
+    """
+    from trixd.core.replication import outbox
+
+    nameless = sorted({route[0]: route[:3] for route in _replicating_routes()
+                       if not route[3]}.values())
+    assert len(nameless) > 1, "one plugin alone replicates a path that names nothing"
+    (plugin, path, verb), (other, other_path, other_verb) = nameless[:2]
+    named = [route for route in _replicating_routes() if route[3]][0]
+    declined = (outbox.QUEUED, f"{outbox.DECLINED}: not now", outbox.ANSWERED)
+    with _a_peer(monkeypatch, lambda request: outbox.DONE):
+        monkeypatch.setattr(outbox, "_send", lambda peer, row, may_sign_in=True: (
+            declined if row.request_id == "owed" else (outbox.DONE, "", outbox.ANSWERED)))
+        outbox.replicate(plugin, path, verb, {}, {"value": 1}, {}, "owed", "tester")
+        same = outbox.replicate(plugin, path, verb, {}, {"value": 2}, {}, "same",
+                                "tester")["peers"]
+        elsewhere = outbox.replicate(other, other_path, other_verb, {}, {"value": 1}, {},
+                                     "elsewhere", "tester")["peers"]
+        a_node = outbox.replicate(named[0], named[1], named[2],
+                                  {name: "node001" for name in named[3]}, {"value": 1},
+                                  {}, "a-node", "tester")["peers"]
+    assert same == {"ctrl2": "held-behind"}, same
+    assert elsewhere == {"ctrl2": outbox.DONE}, f"{other} waited for {plugin}: {elsewhere}"
+    assert a_node == {"ctrl2": outbox.DONE}, f"a node waited for {plugin}/{path}: {a_node}"

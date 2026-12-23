@@ -68,16 +68,39 @@ class _Loader(yaml.SafeLoader):
     """
 
 
-def _number(loader: yaml.SafeLoader, node: yaml.Node):
+class _Written(str):
     """
-    A number, unless it is written with a colon.
+    A number or switch in another spelling than ours, such as 007 or yes. Alertmanager reads
+    a password or a label as the text written, so it goes back unquoted and unchanged.
+    """
+    tag: str = ""
+
+
+class _Dumper(files.SAFE_DUMPER):
+    """
+    The document's dumper, which knows what is kept as written.
+    """
+
+
+def _plain(loader: yaml.SafeLoader, node: yaml.Node):
+    """
+    A number or switch, unless writing it back would change its text.
     """
     text = loader.construct_scalar(node)
-    return text if ":" in text else yaml.SafeLoader.yaml_constructors[node.tag](loader, node)
+    if ":" in text:
+        return text
+    value = yaml.SafeLoader.yaml_constructors[node.tag](loader, node)
+    if text == (str(value).lower() if isinstance(value, bool) else str(value)):
+        return value
+    kept = _Written(text)
+    kept.tag = node.tag
+    return kept
 
 
-_Loader.add_constructor("tag:yaml.org,2002:int", _number)
-_Loader.add_constructor("tag:yaml.org,2002:float", _number)
+_Dumper.add_representer(_Written, lambda dumper, kept: dumper.represent_scalar(kept.tag, str(kept)))
+_Loader.add_constructor("tag:yaml.org,2002:int", _plain)
+_Loader.add_constructor("tag:yaml.org,2002:float", _plain)
+_Loader.add_constructor("tag:yaml.org,2002:bool", _plain)
 _Loader.add_constructor("tag:yaml.org,2002:timestamp", yaml.SafeLoader.construct_scalar)
 
 
@@ -95,7 +118,7 @@ def dump(document: dict) -> str:
     """
     The document as the file's text, its keys in the order they were held.
     """
-    return yaml.dump(document, Dumper=files.SAFE_DUMPER, default_flow_style=False,
+    return yaml.dump(document, Dumper=_Dumper, default_flow_style=False,
                      sort_keys=False)
 
 
@@ -221,7 +244,8 @@ def taken(sent, held, shown, where: str = "", merge: bool = True):
         pairs = _paired(sent, held, shown, where)
         return [taken(one, *pairs[index], f"{where}[{index}]", False)
                 for index, one in enumerate(sent)]
-    return sent
+    # What came back as it was shown is still what was written, not a text to quote.
+    return held if isinstance(held, _Written) and sent == held else sent
 
 
 def reads(value, place: tuple = ()) -> Counter:

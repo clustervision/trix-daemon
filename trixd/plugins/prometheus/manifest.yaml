@@ -705,6 +705,13 @@ endpoints:
       carries its `type`, the `state` of an alerting rule, its `query` and its labels. The
       alert instances are left out, because the alerts below answer those in full. Answered
       for the whole estate, which is one group per node holding hardware rules.
+
+      With `alerts=true` it answers which rule each alert belongs to, which the alerts
+      route cannot where rules share a name and labels: every group, holding only the
+      rules with at least one alert, each with its `alerts`. `unhealthy` still counts
+      every rule.
+    query:
+      alerts: {type: boolean, description: "true for only the rules with at least one alert, each with its own alerts in the words of `reported/alerts`; leave it out for every rule, without them", example: true}
     response:
       description: Every group Prometheus holds, the files they were loaded from, and how many rules it cannot evaluate
       example:
@@ -721,7 +728,10 @@ endpoints:
                 state: inactive
                 health: ok
                 last_error: ""
+                last_evaluation: "2026-11-20T09:14:02.113Z"
+                evaluation_time: 0.000112
                 duration: 300
+                keep_firing_for: 0
                 query: absent(lshw_device{class="memory", hostname="node001.cluster"})
                 labels: {severity: warning, category: hardware}
                 annotations: {description: "Hardware component memory is missing."}
@@ -755,5 +765,24 @@ endpoints:
             annotations: {description: "Hardware component memory is missing."}
             starts_at: "2026-11-20T09:02:11.000Z"
             value: "1"
+    errors:
+      502: Prometheus did not answer, or answered that it could not
+
+  - path: reported/hostnames
+    methods: [GET]
+    minimum: reader
+    handler: reported_hostnames
+    summary: The hosts Prometheus scrapes, by name
+    description: |
+      Every value the `hostname` label has among the targets Prometheus scrapes, whether
+      the target answers or not: Luna's nodes and controllers, the targets outside Luna
+      that carry the label, and those of a job a site added itself. It is asked of
+      Prometheus, so it is what is scraped now, where
+      `GET /api/v1/prometheus/renders/targets` is what trixd hands it for Luna's own.
+    response:
+      description: The hostnames, sorted and counted
+      example:
+        count: 2
+        hostnames: [controller1.cluster, node001.cluster]
     errors:
       502: Prometheus did not answer, or answered that it could not
