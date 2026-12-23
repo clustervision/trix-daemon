@@ -143,7 +143,7 @@ def target_of(variables: dict, body) -> str:
     # The digest is what tells two bodies apart, so it is the part that must survive: trim
     # the names instead. Truncating the whole string would cut the digest off the end and
     # silently merge two different intents - a rename with a different `was` among them.
-    return f"{named[:238]}|{digest}" if named else digest
+    return f"{named[:238]}|{digest}"
 
 
 def chain_of(target: str) -> str:
@@ -154,10 +154,21 @@ def chain_of(target: str) -> str:
     has not landed and `submit` clears one, and any two of them disagreeing would leave
     rows nothing can clear, or send a node's actions out of order.
 
-    A call whose path names nothing has only its digest, so its chain is that one body: it
-    is no node's chain, and no call with another body waits behind it.
+    Calls whose path names nothing share one chain per plugin, the empty one: the peer
+    keeps the last body it applies, so each waits behind the earlier ones still to be sent.
     """
     return target.split("|")[0]
+
+
+def _holds(state: str, chain: str) -> bool:
+    """
+    Whether a row in this state holds what comes after it on its chain.
+
+    A row still to be sent always does, or it would arrive after the later ones. A refused
+    row is never sent again, so it holds only where the later actions assume it landed:
+    behind a node, which a chain that names nothing is not.
+    """
+    return state != FAILED or bool(chain)
 
 
 def due_in(attempts: int) -> int:
@@ -303,7 +314,7 @@ def _clear_refused(handle, peer: str, plugin: str, chain: str) -> None:
         models.Outbox.peer == peer, models.Outbox.plugin == plugin,
         models.Outbox.state == FAILED)).all()
     for row in refused:
-        if chain_of(row.target) != chain:
+        if chain_of(row.target) != chain or not _holds(row.state, chain):
             continue
         LOGGER.warning("discarding %s %s, which %s refused (%s): a newer action for %s has "
                        "arrived and says what it should be now", row.method, row.path,
@@ -328,7 +339,8 @@ def _held_behind(peer: str, plugin: str, chain: str, row_id: int) -> bool:
                                       models.Outbox.state.in_((QUEUED, FAILED)))
                                .order_by(models.Outbox.created,
                                          models.Outbox.id)).all()
-        head = next((row.id for row in owing if chain_of(row.target) == chain), row_id)
+        head = next((row.id for row in owing if chain_of(row.target) == chain
+                     and _holds(row.state, chain)), row_id)
     finally:
         handle.close()
     return head != row_id
@@ -685,7 +697,8 @@ def drain(peer: str) -> dict:
     It stops that node's chain and nothing else. A refusal naming one node says nothing
     about another node, or another plugin, and blocking those would make one malformed
     action an outage for everything this controller owes. A call whose path names no node
-    is no node's chain: it holds nothing but itself, and nothing holds it.
+    waits behind its plugin's earlier such calls while they are still to be sent, and a
+    refused one holds nothing: `_holds` is that rule.
 
     Which actions are relative was read rather than assumed: `repair` and `rename` take the
     file that is already there, relabel it and move it - `rename_hw_rules` is
@@ -723,7 +736,8 @@ def drain(peer: str) -> dict:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     for row_id, state, chain, created, attempts in rows:
         if state == FAILED:
-            stuck.add(chain)
+            if _holds(state, chain[1]):
+                stuck.add(chain)
             refused += 1
             continue
         if chain in stuck:
@@ -767,7 +781,8 @@ def drain(peer: str) -> dict:
             # is still worth offering; stopping here held every other node behind one row,
             # pass after pass, with nothing able to clear it. This row holds its own node's
             # chain, because what comes after it assumes it landed.
-            stuck.add(chain)
+            if _holds(outcome, chain[1]):
+                stuck.add(chain)
             if outcome == FAILED:
                 # Terminal, and counted the same whether this pass met the refusal or read
                 # it from the row: the pass that met it used to report nothing at all.
@@ -843,11 +858,11 @@ def _reap(peer: str) -> tuple:
                 models.Outbox.peer == peer, models.Outbox.plugin == row.plugin,
                 models.Outbox.state == QUEUED,
                 models.Outbox.created < row.finished)).all()
-                if chain_of(other.target) == chain]
+                if chain_of(other.target) == chain and _holds(row.state, chain)]
             LOGGER.error("letting go of %s %s, which %s refused and nothing has cleared in "
                          "%ds, and of %d action(s) it was holding: %s is behind for %s "
                          "until something acts on it again", row.method, row.path, peer,
-                         KEEP_REFUSED, len(behind), peer, chain)
+                         KEEP_REFUSED, len(behind), peer, chain or row.path)
             for other in behind:
                 handle.delete(other)
             handle.delete(row)

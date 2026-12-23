@@ -499,6 +499,8 @@ for as long as that lasts; one that answers without doing the work is given up o
 has owed the row for an hour; and a 4xx that is not 401 or 403 - a peer that does not
 serve this endpoint, say - is terminal at once. A row given up on or refused is kept for a
 day, and then let go of together with the later calls for that node it was holding.
+Calls to an endpoint whose path names nothing reach the peer in the order they were made:
+each waits behind the plugin's earlier ones still to be sent, and behind none it refused.
 `GET /system/replication/owed` lists what is still owed, and `/api/v1/system/health`
 counts it under `owed` for a monitor. Where
 `[REPLICATION]` names no peers, or is switched off, nothing is written down and the
