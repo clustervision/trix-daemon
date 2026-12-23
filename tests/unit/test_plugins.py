@@ -4005,6 +4005,20 @@ def test_the_api_refuses_a_shape_the_render_cannot_use(rig, tmp_path, monkeypatc
         backend.set_exporter("node", {"labels": "rack=7"})
 
 
+def test_a_label_sent_as_a_number_is_held_as_text(rig, tmp_path, monkeypatch):
+    """
+    Prometheus refuses the whole targets document for one label that is not text.
+    """
+    backend = _prometheus_rig(tmp_path, monkeypatch, {})
+
+    defined = backend.set_exporter("node", {"labels": {"rack": 7}})
+    applied = backend.set_applied("cluster", {"exporters": {"node": {"labels": {"row": 3}},
+                                                            "lshw": False}})
+
+    assert defined["fields"] == {"labels": {"rack": "7"}}
+    assert applied["exporters"] == {"node": {"labels": {"row": "3"}}, "lshw": False}
+
+
 @pytest.mark.parametrize("port", [70000, 0, -1, True])
 def test_a_port_nothing_can_listen_on_is_refused_and_ignored_in_the_file(rig, tmp_path,
                                                                         monkeypatch, port):
@@ -6014,6 +6028,32 @@ def _alertmanager_secrets():
                        "opsgenie_configs": [{"api_url": "https://api.eu.opsgenie.com/",
                                              "api_key": "S3CR-OPSGENIE"}]}]}
     return held
+
+
+def test_a_change_leaves_every_other_value_as_the_file_has_it_written(rig, tmp_path, monkeypatch):
+    """
+    Alertmanager reads a password or a label as the text written, and a switch only unquoted.
+    A list that is sent back as it was shown is still what was written.
+    """
+    kept = ("smtp_auth_password: 0123456", "smtp_require_tls: no", "rack: 007", "release: 1.10",
+            "maintenance: yes", "phone: +31612345678", "send_resolved: yes", "max_alerts: 010",
+            "repeat: 5")
+    backend, path, _, _ = _alertmanager_file(tmp_path, monkeypatch, (
+        "global:\n  smtp_auth_password: 0123456\n  smtp_require_tls: no\n"
+        "route:\n  receiver: ops\n  routes:\n  - receiver: ops\n    match:\n"
+        "      rack: 007\n      release: 1.10\n      maintenance: yes\n"
+        "      phone: +31612345678\n      repeat: 5\n"
+        "receivers:\n- name: ops\n  webhook_configs:\n  - url: https://hook.cluster/x\n"
+        "    send_resolved: yes\n    max_alerts: 010\n"))
+
+    assert backend.configuration({"global": {"resolve_timeout": "7m"}})["written"] is True
+    assert [one for one in kept if one not in path.read_text().replace("- ", "")] == []
+
+    shown = backend.configuration()
+    backend.configuration({"receivers": shown["receivers"], "route": shown["route"],
+                           "global": {"resolve_timeout": "8m"}})
+    assert "resolve_timeout: 8m" in path.read_text()
+    assert [one for one in kept if one not in path.read_text().replace("- ", "")] == []
 
 
 def test_no_alertmanager_secret_is_answered_by_the_read_or_by_the_change(rig, tmp_path,

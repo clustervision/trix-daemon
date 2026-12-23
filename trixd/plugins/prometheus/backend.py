@@ -1265,7 +1265,7 @@ class Backend:
         # Only what was actually sent: the binder fills every unset optional with None, and
         # writing those would blank the port this exporter is scraped on.
         return {"exporter": exporter,
-                "fields": self._state(exporters.DEFINITION, exporter, sent)}
+                "fields": self._state(exporters.DEFINITION, exporter, exporters.as_text(sent))}
 
     def _forget(self, kind: str, name: str) -> bool:
         """
@@ -1300,14 +1300,17 @@ class Backend:
         if not isinstance(sent, dict):
             raise BadRequest("exporters must be a mapping of exporter name to false, true, "
                              "or the fields to change")
+        kept = {}
         for name, deviation in sent.items():
+            kept[name] = deviation
             if isinstance(deviation, dict):
                 exporters.checked(name, deviation, "the request", strict=True)
+                kept[name] = exporters.as_text(deviation)
             elif deviation is not None and not isinstance(deviation, bool):
                 # Stored, it reads as on and is warned about per node on every render.
                 raise BadRequest(f"the deviation for {name} is {deviation!r}, which is not "
                                  f"false, true or the fields to change")
-        return {"applied": where, "exporters": self._state(exporters.SCOPE, where, sent)}
+        return {"applied": where, "exporters": self._state(exporters.SCOPE, where, kept)}
 
     def remove_applied(self, where: str) -> dict:
         """

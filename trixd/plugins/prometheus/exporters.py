@@ -141,6 +141,17 @@ def checked(name: str, fields, where: str, strict: bool = False) -> dict:
     return kept
 
 
+def as_text(fields: dict) -> dict:
+    """
+    The same fields with every label value as text, the only form Prometheus takes one in.
+    """
+    labels = fields.get("labels")
+    if not isinstance(labels, dict):
+        return fields
+    return {**fields, "labels": {key: value if value is None else str(value)
+                                 for key, value in labels.items()}}
+
+
 def _sections(body: dict, path: str) -> dict:
     """
     The file as this understands it, section by section.
