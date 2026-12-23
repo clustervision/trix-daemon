@@ -6532,6 +6532,73 @@ def test_the_rules_reported_are_the_files_prometheus_took_not_the_ones_we_wrote(
     assert answer["groups"][0]["file"] == "/etc/prometheus/trix.generic.rules"
 
 
+def _reported_over_http(rig, tmp_path, monkeypatch, replies):
+    """
+    The prometheus plugin loaded and Prometheus stubbed, with a client and a reader's headers.
+    """
+    from starlette.testclient import TestClient
+    from trixd.core.plugins import loader
+
+    _, asked = _reported_rig(tmp_path, monkeypatch, replies)
+    assert loader.load(rig, "prometheus").state == "loaded"
+    client = TestClient(rig)
+    token = client.post(f"{API_PREFIX}/auth/token",
+                        json={"username": "tester", "password": "secret"})
+    assert token.status_code == 201, token.text
+    return client, {"x-access-tokens": token.json()["token"]}, asked
+
+
+def test_asked_for_its_alerts_a_rule_carries_its_own_and_one_without_is_left_out(
+        rig, tmp_path, monkeypatch):
+    """
+    Over HTTP, as AlertX asks. Hardware rules share a name and labels, so the alerts route
+    alone cannot say which rule an alert belongs to; the rules without one are most of an
+    estate and are not answered. Unasked, the answer is every rule and no alerts.
+    """
+    alert = {"labels": {"alertname": "MissingHardwareComponent", "hostname": "node001"},
+             "state": "firing", "activeAt": "2026-11-20T09:14:02Z", "value": "1e+00"}
+    rule = {"name": "MissingHardwareComponent", "type": "alerting", "health": "ok",
+            "lastEvaluation": "2026-11-20T09:15:02Z", "keepFiringFor": 60}
+    loaded = {"status": "success", "data": {"groups": [{"name": "trinityx_hw", "rules": [
+        {**rule, "state": "inactive", "health": "err", "alerts": []},
+        {**rule, "state": "firing", "alerts": [alert]}]}]}}
+    client, headers, _ = _reported_over_http(rig, tmp_path, monkeypatch, {
+        "/rules": (200, loaded),
+        "/alerts": (200, {"status": "success", "data": {"alerts": [alert]}})})
+    route = f"{API_PREFIX}/prometheus/reported/rules"
+
+    for plain in (route, f"{route}?alerts=false"):
+        answer = client.get(plain, headers=headers)
+        assert answer.status_code == 200, answer.text
+        assert ["alerts" in one for one in answer.json()["groups"][0]["rules"]] == [False, False]
+    asked = client.get(f"{route}?alerts=true", headers=headers)
+    assert asked.status_code == 200, asked.text
+    held = asked.json()["groups"][0]["rules"]
+    alerts = client.get(f"{API_PREFIX}/prometheus/reported/alerts", headers=headers).json()
+    assert [one.get("alerts") for one in held] == [alerts["alerts"]], held
+    assert (held[0].get("last_evaluation"), held[0].get("keep_firing_for")) == \
+        ("2026-11-20T09:15:02Z", 60), held[0]
+    assert asked.json()["unhealthy"] == 1, "the count is of every rule, also the ones left out"
+
+
+def test_the_hostnames_reported_are_the_ones_prometheus_scrapes(rig, tmp_path, monkeypatch):
+    """
+    Asked of Prometheus, so a host scraped outside Luna is named as a node is, and one that
+    does not answer is still named. A target without the label names nobody.
+    """
+    samples = [{"metric": {"hostname": "storage01"}, "value": [0, "1"]},
+               {"metric": {}, "value": [0, "1"]},
+               {"metric": {"hostname": "node001.cluster"}, "value": [0, "0"]}]
+    client, headers, asked = _reported_over_http(rig, tmp_path, monkeypatch, {
+        "/query": (200, {"status": "success", "data": {"result": samples}})})
+
+    answer = client.get(f"{API_PREFIX}/prometheus/reported/hostnames", headers=headers)
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"count": 2, "hostnames": ["node001.cluster", "storage01"]}
+    assert asked[-1]["params"] == {"query": "max by (hostname) (up)"}, asked[-1]
+
+
 def test_a_rule_prometheus_cannot_evaluate_carries_its_error_and_is_counted(rig, tmp_path,
                                                                             monkeypatch):
     """
@@ -6580,7 +6647,8 @@ def test_both_reads_go_to_prometheus_over_the_one_verified_path(rig, tmp_path, m
 
 
 @pytest.mark.parametrize("read, path", [("reported_rules", "/rules"),
-                                        ("reported_alerts", "/alerts")])
+                                        ("reported_alerts", "/alerts"),
+                                        ("reported_hostnames", "/query")])
 def test_an_error_document_from_prometheus_is_not_an_empty_answer(rig, tmp_path, monkeypatch,
                                                                   read, path):
     """
@@ -6605,11 +6673,11 @@ def test_an_error_document_from_prometheus_is_not_an_empty_answer(rig, tmp_path,
     assert "too many concurrent queries" in refused, refused
 
 
-@pytest.mark.parametrize("read", ["reported_rules", "reported_alerts"])
+@pytest.mark.parametrize("read", ["reported_rules", "reported_alerts", "reported_hostnames"])
 def test_a_prometheus_that_is_away_is_a_502_rather_than_nothing_firing(rig, tmp_path,
                                                                        monkeypatch, read):
     """
-    These two reads are what a console shows when it says the cluster is quiet, so a
+    These reads are what a console shows when it says the cluster is quiet, so a
     Prometheus that is not there has to be said out loud rather than answered as quiet.
 
     New surface: there is nothing at the branch point for this to fail against.

@@ -1104,20 +1104,29 @@ class Backend:
 
     # ----------------------------------------------------- what Prometheus reports
 
-    def reported_rules(self) -> dict:
+    def reported_rules(self, alerts: bool = False) -> dict:
         """
         The rule groups Prometheus holds, as Prometheus reports them.
 
         A file Prometheus refused is not here at all - it keeps the configuration it had -
         so the files it did load are what tells a reader that one of ours was not taken.
+        With ?alerts=true only the rules holding an alert, each with its own: rules can
+        share a name and labels, so a reader cannot tell which of them an alert belongs to.
         """
-        groups = [_group(one) for one in self._reported("/rules").get("groups") or []]
-        return {"files": sorted({one["file"] for one in groups if one["file"]}),
-                # Only err: a rule Prometheus has not reached yet is unknown, which every
-                # rule is for an evaluation interval after a reload.
-                "unhealthy": len([rule for one in groups for rule in one["rules"]
-                                  if rule["health"] == "err"]),
-                "groups": groups}
+        groups = [_group(one, bool(alerts))
+                  for one in self._reported("/rules").get("groups") or []]
+        answer = {"files": sorted({one["file"] for one in groups if one["file"]}),
+                  # Only err: a rule Prometheus has not reached yet is unknown, which every
+                  # rule is for an evaluation interval after a reload.
+                  "unhealthy": len([rule for one in groups for rule in one["rules"]
+                                    if rule["health"] == "err"]),
+                  "groups": groups}
+        if alerts:
+            # After the count, which is of every rule. Nearly all of an estate's rules hold
+            # no alert, and they are what this answer's size is.
+            for one in groups:
+                one["rules"] = [rule for rule in one["rules"] if rule["alerts"]]
+        return answer
 
     def reported_alerts(self) -> dict:
         """
@@ -1125,6 +1134,16 @@ class Backend:
         """
         held = self._reported("/alerts").get("alerts") or []
         return {"count": len(held), "alerts": [_alert(one) for one in held]}
+
+    def reported_hostnames(self) -> dict:
+        """
+        The hosts Prometheus scrapes, by the hostname label of their targets: Luna's nodes
+        and controllers, the targets outside Luna and a site's own jobs alike.
+        """
+        held = {(one.get("metric") or {}).get("hostname")
+                for one in self.instant("max by (hostname) (up)")}
+        names = sorted(name for name in held if name)
+        return {"count": len(names), "hostnames": names}
 
     def _reported(self, path: str) -> dict:
         """
@@ -1852,7 +1871,7 @@ def _provision_address(node: dict) -> str:
     return ""
 
 
-def _group(held: dict) -> dict:
+def _group(held: dict, alerts: bool = False) -> dict:
     """
     One rule group as this daemon describes it, carrying the file Prometheus loaded it from.
     """
@@ -1860,25 +1879,31 @@ def _group(held: dict) -> dict:
             "file": held.get("file", ""),
             "last_evaluation": held.get("lastEvaluation", ""),
             "evaluation_time": held.get("evaluationTime", 0),
-            "rules": [_rule(one) for one in held.get("rules") or []]}
+            "rules": [_rule(one, alerts) for one in held.get("rules") or []]}
 
 
-def _rule(held: dict) -> dict:
+def _rule(held: dict, alerts: bool = False) -> dict:
     """
     One rule, with the health and the error of its last evaluation.
 
-    Its alert instances are left out: a group per node carrying every instance is the same
-    document twice, and the alerts route answers them in full.
+    Its alert instances are left out unless they are asked for: a group per node carrying
+    every instance is the same document twice, and the alerts route answers them in full.
     """
-    return {"name": held.get("name", ""),
+    rule = {"name": held.get("name", ""),
             "type": held.get("type", ""),
             "state": held.get("state", ""),
             "health": held.get("health", ""),
             "last_error": held.get("lastError", ""),
+            "last_evaluation": held.get("lastEvaluation", ""),
+            "evaluation_time": held.get("evaluationTime", 0),
             "duration": held.get("duration", 0),
+            "keep_firing_for": held.get("keepFiringFor", 0),
             "query": held.get("query", ""),
             "labels": held.get("labels") or {},
             "annotations": held.get("annotations") or {}}
+    if alerts:
+        rule["alerts"] = [_alert(one) for one in held.get("alerts") or []]
+    return rule
 
 
 def _alert(held: dict) -> dict:
