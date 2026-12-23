@@ -166,9 +166,10 @@ PROMTOOL: tuple = ("/usr/bin/promtool", "/usr/local/bin/promtool")
 _said_no_promtool: bool = False
 
 
-def _promtool_refuses(paths: list) -> str:
+def _promtool_refuses(paths: list, text: str = "") -> str:
     """
-    What promtool says is wrong with a set of rule files, or empty when it takes them all.
+    What promtool says is wrong with a set of rule files, or with rules given as text, or
+    empty when it takes them all.
 
     One call for the whole set: it is a fork of a Go binary, around 35 ms before it reads
     anything, so one per file is a cost multiplied by the number of nodes.
@@ -179,7 +180,7 @@ def _promtool_refuses(paths: list) -> str:
     come off a node, which is the half that varies.
     """
     global _said_no_promtool
-    if not paths:
+    if not paths and not text:
         return ""
     tool = next((candidate for candidate in PROMTOOL if os.path.isfile(candidate)),
                 shutil.which("promtool"))
@@ -189,7 +190,7 @@ def _promtool_refuses(paths: list) -> str:
             LOGGER.warning("promtool is not installed, so the rule files are not checked "
                            "before a reload; what is written is still checked in process")
         return ""
-    result = shell.run([tool, "check", "rules", *paths], check=False)
+    result = shell.run([tool, "check", "rules", *paths], check=False, secret_input=text)
     if result.ok:
         return ""
     return (result.err or result.out or "promtool refused the rules").strip()[:500]
@@ -507,6 +508,10 @@ class Backend:
             if repeated:
                 raise BadRequest(f"the rules sent name the group {', '.join(repeated)} more "
                                  f"than once, and Prometheus refuses a file that does")
+            refused = _promtool_refuses([], yaml.safe_dump(body))
+            if refused:
+                raise BadRequest(f"Prometheus does not take these rules, so nothing was "
+                                 f"stored: {refused}")
             stored = declarations.write(PLUGIN, "rules", "", body)
             self._write_rule_documents(stored)
             self.reload_or_fail("rules written")

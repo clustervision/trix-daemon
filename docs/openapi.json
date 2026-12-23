@@ -8515,7 +8515,7 @@
                 }
               }
             },
-            "description": "A group name is sent more than once; the message says which"
+            "description": "A group name is sent more than once, or Prometheus does not take a rule; the message says which and nothing is stored"
           },
           "401": {
             "content": {

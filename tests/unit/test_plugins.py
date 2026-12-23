@@ -1305,6 +1305,42 @@ def test_a_group_name_sent_twice_is_refused_before_it_is_stored(rig, tmp_path, m
     assert _held_files(tmp_path) == before, "the refused document was written"
 
 
+def test_rules_promtool_refuses_are_refused_before_they_are_stored(rig, tmp_path, monkeypatch):
+    """
+    Stored and written, one bad rule stops every later reload, and Prometheus itself at its
+    next start.
+    """
+    from trixd.plugins.prometheus import backend as prometheus
+
+    backend = _prometheus_rig(tmp_path, monkeypatch, {})
+    tool = tmp_path / "promtool"
+    tool.write_text("", encoding="utf-8")
+    monkeypatch.setattr(prometheus, "PROMTOOL", (str(tool),))
+
+    def run(argv, secret_input="", **_):
+        """
+        promtool over the files it is handed, or over its standard input without any.
+        """
+        texts = [secret_input] if argv[0] == str(tool) else []
+        for path in argv[3:] if argv[0] == str(tool) else []:
+            with open(path, encoding="utf-8") as handle:
+                texts.append(handle.read())
+        bad = any("undefined" in text for text in texts)
+        return SimpleNamespace(ok=not bad, out="", err="not a valid duration" if bad else "")
+
+    monkeypatch.setattr(prometheus.shell, "run", run)
+    kept = {"groups": [{"name": "generic", "rules": [{"alert": "A", "expr": "up == 0"}]}]}
+    backend.rules(body=kept)
+    before = _held_files(tmp_path)
+
+    told = _refusal_of(lambda: backend.rules(body={"groups": [
+        {"name": "generic", "rules": [{"alert": "A", "expr": "up == 0", "for": "undefined"}]}]}))
+
+    assert "not a valid duration" in told, told
+    assert backend.rules() == kept, "the refused document was stored"
+    assert _held_files(tmp_path) == before, "the refused document was written"
+
+
 def test_a_directory_change_names_the_user_in_the_path_only(rig, client, headers, monkeypatch):
     """
     Changing a shell needs no username in the body: the path already names the user.

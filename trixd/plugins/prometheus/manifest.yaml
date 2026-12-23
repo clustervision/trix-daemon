@@ -230,7 +230,7 @@ endpoints:
                 labels: {severity: critical}
                 annotations: {description: "{{ $labels.hostname }} has not answered for five minutes"}
     errors:
-      400: A group name is sent more than once; the message says which
+      400: A group name is sent more than once, or Prometheus does not take a rule; the message says which and nothing is stored
       502: The rule files are written, but Prometheus did not take the reload
 
   - path: settings
