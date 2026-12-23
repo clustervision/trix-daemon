@@ -18,7 +18,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>
 
 """
-The alertmanager plugin: silences, the alerts they quieten, and where they are made.
+The alertmanager plugin: silences, the alerts they quieten, where they are made, and
+Alertmanager's configuration file.
 """
 
 __author__      = "Antoine Schonewille"

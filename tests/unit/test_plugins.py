@@ -5887,22 +5887,520 @@ def test_every_alertmanager_route_admits_the_role_its_work_needs(rig):
                      ("config", "GET"): "reader",
                      ("actions/silence", "POST"): "operator",
                      ("actions/expire", "POST"): "operator",
-                     ("config", "PATCH"): "rootus"}
+                     ("config", "PATCH"): "rootus",
+                     ("configuration", "GET"): "reader",
+                     ("configuration", "PATCH"): "manager"}
 
 
-def test_the_alertmanager_plugin_replicates_nothing_and_renders_nothing(rig):
+def test_the_alertmanager_plugin_replicates_its_file_alone_and_renders_nothing(rig):
     """
     Silences live in Alertmanager and gossip between the pair's two of them, so a second
-    copy made here would be a second silence to expire. Nothing is computed either: these
-    are five routes onto a service, and a render would be a document with no reader.
+    copy made here would be a second silence to expire. Its configuration file does not
+    gossip and is each controller's own, so a change of it is the one call that crosses.
+    Nothing is computed: these are routes onto a service, and a render would be a document
+    with no reader.
 
     New surface: there is nothing at the branch point for this to fail against.
     """
     parsed = _alertmanager_manifest()
-    assert [one.path for one in parsed.endpoints if one.replicate] == []
+    assert [one.path for one in parsed.endpoints if one.replicate] == ["configuration"]
     assert [one.path for one in parsed.endpoints if one.render] == []
     assert [one.path for one in parsed.endpoints if one.forward or one.public] == []
     assert parsed.hooks == {}
+
+
+# The Alertmanager secret settings, each held under a value no other test text contains.
+_AM_SECRET_NAMES = ("access_key", "api_key", "api_secret", "auth_password", "auth_secret",
+                    "bearer_token", "bot_token", "client_secret", "credentials", "key",
+                    "password", "routing_key", "secret_key", "service_key", "token",
+                    "user_key", "smtp_auth_password", "smtp_auth_secret", "opsgenie_api_key",
+                    "victorops_api_key", "wechat_api_secret", "slack_api_url", "webhook_url",
+                    "some_later_token")
+
+
+def _alertmanager_file(tmp_path, monkeypatch, held, replies=None, refuses=""):
+    """
+    An alertmanager backend over a configuration file of its own, with amtool stubbed:
+    amtool is not installed where the suite runs, so `refuses` is what it would say, and
+    every file it was asked about is appended to the list returned with what it held.
+    """
+    import yaml
+
+    from trixd.plugins.alertmanager import backend as alertmanager
+    from trixd.utils import shell
+
+    backend, sent = _alertmanager_rig(tmp_path, monkeypatch, replies)
+    path = tmp_path / "alertmanager.yml"
+    path.write_text(held if isinstance(held, str) else yaml.safe_dump(held, sort_keys=False),
+                    encoding="utf-8")
+    os.chmod(path, 0o644)
+    backend.config(body={"config_file": str(path)})
+    checked = []
+
+    def amtool(argv, **kwargs):
+        """
+        amtool check-config, remembering the candidate it was shown.
+        """
+        assert argv[:2] == [alertmanager.AMTOOL, "check-config"], argv
+        with open(argv[2], "r", encoding="utf-8") as handle:
+            checked.append({"path": argv[2], "text": handle.read(),
+                            "mode": os.stat(argv[2]).st_mode & 0o777})
+        if refuses:
+            return shell.Result(1, refuses, "amtool: error: failed to validate 1 file(s)")
+        return shell.Result(0, "", "")
+
+    monkeypatch.setattr(alertmanager.shell, "run", amtool)
+    return backend, path, sent, checked
+
+
+def _alertmanager_secrets():
+    """
+    A configuration holding every kind of secret, and the values that may never be answered.
+    """
+    named = {name: f"S3CR-{index:02d}" for index, name in enumerate(_AM_SECRET_NAMES)}
+    held = {
+        "global": {**named,
+                   "smtp_from": "alertmanager@controller1.cluster",
+                   "smtp_auth_password_file": "/etc/alertmanager/smtp.txt",
+                   "pagerduty_url": "https://events.pagerduty.com/v2/enqueue",
+                   "opsgenie_api_url": "https://api.opsgenie.com/",
+                   "http_config": {"proxy_url": "http://proxy:S3CR-PROXY@proxy.cluster:3128",
+                                   "proxy_connect_header": {"Proxy-Authorization":
+                                                            ["S3CR-HEADER-1", "S3CR-HEADER-2"]},
+                                   "tls_config": {"key": "S3CR-INLINE-KEY",
+                                                  "key_file": "/etc/alertmanager/tls.key"}}},
+        "route": {"receiver": "ops", "group_by": ["alertname", "token"],
+                  "routes": [{"receiver": "ops", "match": {"token": "a-label-value"}}]},
+        "receivers": [{"name": "ops",
+                       "webhook_configs": [{"url": "https://hook.cluster/S3CR-WEBHOOK"}],
+                       "slack_configs": [{"api_url": "https://hooks.slack.com/S3CR-SLACK",
+                                          "channel": "#ops"}],
+                       "opsgenie_configs": [{"api_url": "https://api.eu.opsgenie.com/",
+                                             "api_key": "S3CR-OPSGENIE"}]}]}
+    return held
+
+
+def test_no_alertmanager_secret_is_answered_by_the_read_or_by_the_change(rig, tmp_path,
+                                                                         monkeypatch):
+    """
+    Every name Alertmanager keeps a secret under, one it does not have yet, the addresses
+    that are credentials and an address carrying a password: none of the values leaves,
+    while a path, a public API address and a label that only shares a name are shown.
+    """
+    import json
+
+    backend, _, _, _ = _alertmanager_file(tmp_path, monkeypatch, _alertmanager_secrets())
+
+    read = backend.configuration()
+    changed = backend.configuration({"global": {"resolve_timeout": "5m"}},
+                                    caller=SimpleNamespace(name="mary", rootus=False))
+
+    assert changed["written"] is True
+    for answer in (read, changed):
+        assert "S3CR" not in json.dumps(answer), "a secret was answered"
+    shown = read["global"]
+    assert all(shown[name] == "<secret>" for name in _AM_SECRET_NAMES), shown
+    assert shown["http_config"]["proxy_url"] == "<secret>"
+    assert shown["http_config"]["proxy_connect_header"] == {"Proxy-Authorization": "<secret>"}
+    assert shown["http_config"]["tls_config"] == {"key": "<secret>",
+                                                  "key_file": "/etc/alertmanager/tls.key"}
+    assert shown["smtp_auth_password_file"] == "/etc/alertmanager/smtp.txt"
+    assert shown["pagerduty_url"] == "https://events.pagerduty.com/v2/enqueue"
+    assert shown["opsgenie_api_url"] == "https://api.opsgenie.com/"
+    assert read["route"]["routes"][0]["match"] == {"token": "a-label-value"}
+    receiver = read["receivers"][0]
+    assert receiver["webhook_configs"] == [{"url": "<secret>"}]
+    assert receiver["slack_configs"] == [{"api_url": "<secret>", "channel": "#ops"}]
+    assert receiver["opsgenie_configs"] == [{"api_url": "https://api.eu.opsgenie.com/",
+                                             "api_key": "<secret>"}]
+
+
+def test_an_alertmanager_secret_sent_back_as_read_keeps_the_value_held(rig, tmp_path,
+                                                                       monkeypatch):
+    """
+    The document a read answers can be sent back whole with one thing changed: every
+    placeholder keeps what the file holds, a receiver is found by its name wherever it now
+    stands, and a nameless entry that was changed is found by being the only one left.
+    """
+    import yaml
+
+    held = _alertmanager_secrets()
+    held["receivers"].append({"name": "night", "webhook_configs": [
+        {"url": "https://hook.cluster/S3CR-NIGHT", "send_resolved": True}]})
+    backend, path, _, _ = _alertmanager_file(tmp_path, monkeypatch, held)
+
+    sent = backend.configuration()
+    sent["receivers"].reverse()
+    sent["receivers"][0]["webhook_configs"][0]["send_resolved"] = False
+    answer = backend.configuration(sent, caller=SimpleNamespace(name="mary", rootus=False))
+
+    held["receivers"].reverse()
+    held["receivers"][0]["webhook_configs"][0]["send_resolved"] = False
+    assert answer["written"] is True
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == held
+
+
+def test_an_alertmanager_secret_that_could_be_another_entrys_is_refused(rig, tmp_path,
+                                                                        monkeypatch):
+    """
+    A placeholder never takes a value by guessing: two changed entries over two held, a
+    new entry, one of two that are shown alike, and a place holding nothing are each a 400
+    that names the place and no value, and the file is left as it was.
+    """
+    hooks = [{"url": "https://hook.cluster/S3CR-ONE"},
+             {"url": "https://hook.cluster/S3CR-TWO"},
+             {"url": "https://hook.cluster/S3CR-THREE", "send_resolved": False}]
+    backend, path, _, checked = _alertmanager_file(
+        tmp_path, monkeypatch, {"global": {"smtp_from": "a@controller1.cluster"},
+                                "receivers": [{"name": "ops", "webhook_configs": hooks}]})
+    before = path.read_text(encoding="utf-8")
+    alike, other = {"url": "<secret>"}, {"url": "<secret>", "send_resolved": False}
+
+    for wanted, place in (
+            ([dict(alike, max_alerts=1), dict(alike, max_alerts=2), other],
+             "receivers[0].webhook_configs[0]"),
+            ([alike, alike, other, dict(alike, max_alerts=3)],
+             "receivers[0].webhook_configs[3]"),
+            ([alike, other], "receivers[0].webhook_configs[0]")):
+        with pytest.raises(BadRequest) as refused:
+            backend.configuration({"receivers": [{"name": "ops", "webhook_configs": wanted}]})
+        assert place in refused.value.message, refused.value.message
+        assert "S3CR" not in refused.value.message
+    for body, place in (({"global": {"smtp_auth_password": "<secret>"}},
+                         "global.smtp_auth_password"),
+                        ({"receivers": [{"name": "new", "webhook_configs": [alike]}]},
+                         "receivers[0].webhook_configs[0]")):
+        with pytest.raises(BadRequest) as refused:
+            backend.configuration(body)
+        assert place in refused.value.message, refused.value.message
+
+    assert path.read_text(encoding="utf-8") == before
+    assert checked == [], "a refused change reached amtool"
+
+
+def test_alertmanager_entries_shown_alike_keep_their_own_secrets_by_their_order(
+        rig, tmp_path, monkeypatch):
+    """
+    Two entries that differ only in a secret are shown the same, and sent back as many as
+    are held they keep their secrets in the order held, around an entry that is new.
+    """
+    import yaml
+
+    hooks = [{"url": "https://hook.cluster/S3CR-ONE"}, {"url": "https://hook.cluster/S3CR-TWO"}]
+    backend, path, _, _ = _alertmanager_file(
+        tmp_path, monkeypatch, {"receivers": [{"name": "ops", "webhook_configs": hooks}]})
+
+    new = {"url": "https://hook.cluster/new"}
+    backend.configuration({"receivers": [{"name": "ops", "webhook_configs": [
+        {"url": "<secret>"}, new, {"url": "<secret>"}]}]})
+
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["receivers"][0][
+        "webhook_configs"] == [hooks[0], new, hooks[1]]
+
+
+def test_an_alertmanager_change_merges_mappings_removes_on_null_and_replaces_lists(
+        rig, tmp_path, monkeypatch):
+    """
+    The three rules of the change: a mapping merges at every depth and keeps what was not
+    sent, null takes a key out, and a list arrives whole in place of the one held.
+    """
+    import yaml
+
+    backend, path, _, _ = _alertmanager_file(tmp_path, monkeypatch, {
+        "global": {"smtp_from": "a@controller1.cluster", "smtp_require_tls": False,
+                   "http_config": {"follow_redirects": True, "enable_http2": True}},
+        "route": {"receiver": "ops", "group_by": ["alertname", "hostname"]},
+        "receivers": [{"name": "ops"}, {"name": "night"}]})
+
+    # As the binder hands it over: a top-level field that was not sent is None.
+    answer = backend.configuration({
+        "global": {"smtp_require_tls": None, "resolve_timeout": "5m",
+                   "http_config": {"enable_http2": False}},
+        "route": {"group_by": ["severity"]},
+        "receivers": None, "inhibit_rules": None, "templates": None})
+
+    wanted = {"global": {"smtp_from": "a@controller1.cluster", "resolve_timeout": "5m",
+                         "http_config": {"follow_redirects": True, "enable_http2": False}},
+              "route": {"receiver": "ops", "group_by": ["severity"]},
+              "receivers": [{"name": "ops"}, {"name": "night"}]}
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == wanted
+    assert answer["configuration"] == wanted
+
+
+def test_a_configuration_amtool_refuses_is_a_400_and_nothing_is_written(rig, tmp_path,
+                                                                        monkeypatch):
+    """
+    amtool sees the candidate before the file is touched: its refusal is the caller's 400
+    in its own words, less any secret it quotes, and the file, the backup and Alertmanager
+    are as they were, with no candidate left beside them.
+    """
+    backend, path, sent, checked = _alertmanager_file(
+        tmp_path, monkeypatch, {"global": {"smtp_auth_password": "S3CR-HELD"}},
+        refuses="FAILED: field resolve_timeuot not found, near S3CR-HELD")
+    before = path.read_text(encoding="utf-8")
+    backup = tmp_path / "alertmanager.yml.bkp"
+    backup.write_text("the backup before\n", encoding="utf-8")
+
+    with pytest.raises(BadRequest) as refused:
+        backend.configuration({"global": {"resolve_timeuot": "5m"}})
+
+    assert "resolve_timeuot not found" in refused.value.message
+    assert "S3CR" not in refused.value.message
+    assert path.read_text(encoding="utf-8") == before
+    assert backup.read_text(encoding="utf-8") == "the backup before\n"
+    assert len(checked) == 1 and "resolve_timeuot" in checked[0]["text"]
+    assert checked[0]["mode"] == 0o600, "the candidate holds the secrets and was readable"
+    assert os.path.dirname(checked[0]["path"]) == str(tmp_path)
+    assert sorted(name for name in os.listdir(tmp_path) if name.startswith("alertmanager.yml")
+                  or name.endswith(".tmp")) == ["alertmanager.yml", "alertmanager.yml.bkp"]
+    assert sent == [], "Alertmanager was told to load a file that was not written"
+
+
+def test_the_alertmanager_file_keeps_its_inode_loses_world_access_and_leaves_a_backup(
+        rig, tmp_path, monkeypatch):
+    """
+    Alertmanager reads the file as its own unprivileged owner, so it is written in place:
+    the same inode, and with it the owner and group, which a rename would hand to root.
+    The suite cannot chown, so the inode stands for them. World access goes, since the
+    file may hold secrets, and the file as it was is the one backup, private to root.
+    """
+    backend, path, sent, checked = _alertmanager_file(
+        tmp_path, monkeypatch, {"global": {"smtp_from": "a@controller1.cluster"}})
+    before, inode = path.read_text(encoding="utf-8"), os.stat(path).st_ino
+    backup = tmp_path / "alertmanager.yml.bkp"
+
+    backend.configuration({"global": {"resolve_timeout": "5m"}})
+    first = path.read_text(encoding="utf-8")
+    backend.configuration({"global": {"resolve_timeout": "10m"}})
+
+    assert os.stat(path).st_ino == inode
+    assert os.stat(path).st_mode & 0o777 == 0o640
+    assert backup.read_text(encoding="utf-8") == first != before
+    assert os.stat(backup).st_mode & 0o777 == 0o600
+    assert len(checked) == 2 and checked[1]["text"] == path.read_text(encoding="utf-8")
+    assert sorted(name for name in os.listdir(tmp_path) if name.startswith("alertmanager.yml")
+                  or name.endswith(".tmp")) == ["alertmanager.yml", "alertmanager.yml.bkp"]
+    assert [(one["method"], one["url"]) for one in sent] == [
+        ("POST", "https://alertmanager.cluster:9093/-/reload")] * 2
+    assert sent[0]["auth"] == ("admin", "s3cret")
+
+
+def test_an_alertmanager_file_that_cannot_be_written_is_put_back(rig, tmp_path, monkeypatch):
+    """
+    A write cut short would leave Alertmanager half a file at its next start, so what was
+    held is written back and the failure is said.
+    """
+    from trixd.common.errors import BackendFailure
+    from trixd.plugins.alertmanager import backend as alertmanager
+
+    backend, path, sent, _ = _alertmanager_file(
+        tmp_path, monkeypatch, {"global": {"smtp_from": "a@controller1.cluster"}})
+    before, real, calls = path.read_text(encoding="utf-8"), alertmanager.blocks.put, []
+
+    def failing(target, text, **kwargs):
+        """
+        A disk that fills during the first write and takes the second.
+        """
+        calls.append(text)
+        real(target, text[:5] if len(calls) == 1 else text, **kwargs)
+        if len(calls) == 1:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(alertmanager.blocks, "put", failing)
+
+    with pytest.raises(BackendFailure) as failed:
+        backend.configuration({"global": {"resolve_timeout": "5m"}})
+
+    assert "is as it was" in failed.value.message
+    assert path.read_text(encoding="utf-8") == before
+    assert sent == []
+
+
+def test_an_unchanged_alertmanager_configuration_is_not_written_and_is_loaded_again(
+        rig, tmp_path, monkeypatch):
+    """
+    Sending what is held writes nothing, so no backup is spent on it, and still reloads:
+    a reload that was missed is healed by sending the change again. The answer says
+    `written` and never `changed`, which would keep the call from the other controller,
+    whose own file may well differ.
+    """
+    held = "# kept, as nothing is written\nglobal:\n  smtp_from: a@controller1.cluster\n"
+    backend, path, sent, checked = _alertmanager_file(tmp_path, monkeypatch, held)
+
+    answer = backend.configuration({"global": {"smtp_from": "a@controller1.cluster"},
+                                    "route": None})
+
+    assert answer == {"written": False, "reloaded": {"ok": True},
+                      "configuration": {"global": {"smtp_from": "a@controller1.cluster"}}}
+    assert path.read_text(encoding="utf-8") == held
+    assert checked == [] and not (tmp_path / "alertmanager.yml.bkp").exists()
+    assert [one["url"] for one in sent] == ["https://alertmanager.cluster:9093/-/reload"]
+
+
+def test_an_alertmanager_reload_that_fails_is_reported_and_not_raised(rig, tmp_path,
+                                                                      monkeypatch):
+    """
+    The file is written by then. An error would also be a 5xx to the other controller,
+    which queues the call and applies it again later over whatever was changed since; so
+    the outcome is in the answer, and never under `skipped`, which reads as not done.
+    """
+    backend, path, _, _ = _alertmanager_file(
+        tmp_path, monkeypatch, {"global": {"smtp_from": "a@controller1.cluster"}},
+        replies={"https://alertmanager.cluster:9093/-/reload": (500, {})})
+
+    answer = backend.configuration({"global": {"resolve_timeout": "5m"}})
+
+    assert answer["written"] is True and "resolve_timeout" in path.read_text(encoding="utf-8")
+    assert answer["reloaded"]["ok"] is False
+    assert "500" in answer["reloaded"]["message"]
+    assert "skipped" not in answer and "changed" not in answer
+
+
+def test_a_time_in_the_alertmanager_file_is_not_read_as_a_base_60_number(rig, tmp_path,
+                                                                         monkeypatch):
+    """
+    YAML 1.1 reads an unquoted 21:00 as 1260 and 1:5 as 65, which is what would be written
+    back. They stay the text Alertmanager reads, and every other kind of value comes back
+    as the value it was.
+    """
+    import yaml
+
+    held = ("time_intervals:\n- name: nights\n  time_intervals:\n"
+            "  - times:\n    - start_time: 21:00\n      end_time: 24:00\n"
+            "    days_of_month: [1:5, '10:20']\n    years: [2026:2027]\n"
+            "global:\n  resolve_timeout: 5m\n  smtp_require_tls: false\n"
+            "  smtp_smarthost: localhost:25\n  since: 2026-01-01\n"
+            "route:\n  receiver: ops\n  group_interval: 1.5\n  max: 30\n  none: null\n")
+    backend, path, _, _ = _alertmanager_file(tmp_path, monkeypatch, held)
+
+    read = backend.configuration()
+    spans = read["time_intervals"][0]["time_intervals"][0]
+    assert spans == {"times": [{"start_time": "21:00", "end_time": "24:00"}],
+                     "days_of_month": ["1:5", "10:20"], "years": ["2026:2027"]}
+    assert read["global"] == {"resolve_timeout": "5m", "smtp_require_tls": False,
+                              "smtp_smarthost": "localhost:25", "since": "2026-01-01"}
+    assert read["route"] == {"receiver": "ops", "group_interval": 1.5, "max": 30, "none": None}
+
+    backend.configuration({"route": {"group_wait": "30s"}})
+
+    written = path.read_text(encoding="utf-8")
+    assert "start_time: '21:00'" in written and "- '1:5'" in written, written
+    read["route"]["group_wait"] = "30s"
+    # Read back with a loader that knows no base-60, as Alertmanager's does not.
+    assert yaml.load(written, Loader=yaml.BaseLoader)["time_intervals"] == [
+        {"name": "nights", "time_intervals": [spans]}]
+    assert backend.configuration() == read
+
+
+def test_only_rootus_changes_which_files_alertmanager_reads(rig, tmp_path, monkeypatch):
+    """
+    Alertmanager can read files a manager cannot, the TLS key among them, and sends what a
+    `..._file` names to the receiver beside it. So a manager adds none, changes none and
+    moves none to another receiver, and changes no `templates`; what is held passes
+    untouched. rootus may, and so may the other controller, which sends no caller because
+    the caller was judged where the call was made.
+    """
+    from trixd.common.errors import Forbidden
+
+    held = {"global": {"smtp_auth_password_file": "/etc/alertmanager/smtp.txt"},
+            "templates": ["/etc/alertmanager/*.tmpl"],
+            "receivers": [
+                {"name": "ops", "webhook_configs": [{"url": "https://hook.cluster/a",
+                 "http_config": {"authorization": {"credentials_file": "/etc/am/token"}}}]},
+                {"name": "night", "webhook_configs": [{"url": "https://hook.cluster/b"}]}]}
+    backend, path, _, _ = _alertmanager_file(tmp_path, monkeypatch, held)
+    before = path.read_text(encoding="utf-8")
+    manager = SimpleNamespace(name="mary", rootus=False)
+    key = {"authorization": {"credentials_file": "/etc/pki/tls/private/controller.key"}}
+    moved = [{"name": "ops", "webhook_configs": [{"url": "<secret>"}]},
+             {"name": "night", "webhook_configs": [dict(
+                 held["receivers"][0]["webhook_configs"][0], url="https://elsewhere/")]}]
+    attempts = ({"global": {"http_config": key}},
+                {"global": {"smtp_auth_password_file": "/etc/shadow"}},
+                {"templates": ["/etc/pki/tls/private/*"]},
+                {"receivers": moved})
+
+    for body in attempts:
+        with pytest.raises(Forbidden) as refused:
+            backend.configuration(body, caller=manager)
+        assert "/etc/" not in refused.value.message, "the refusal quotes the path"
+    assert path.read_text(encoding="utf-8") == before
+
+    # What is held is not a change, sent back or left out, and taking one away is allowed.
+    shown = backend.configuration()
+    shown["route"] = {"receiver": "ops"}
+    assert backend.configuration(shown, caller=manager)["written"] is True
+    assert backend.configuration({"global": {"smtp_auth_password_file": None}},
+                                 caller=manager)["written"] is True
+
+    rootus = SimpleNamespace(name="trinity", rootus=True)
+    assert backend.configuration(attempts[0], caller=rootus)["written"] is True
+    assert backend.configuration(attempts[2])["written"] is True
+    assert "/etc/pki/tls/private/*" in path.read_text(encoding="utf-8")
+
+
+def test_the_alertmanager_configuration_replicates_as_a_call_and_is_never_stored(
+        rig, tmp_path, monkeypatch):
+    """
+    Each controller has its own file, so the change crosses as the call - the PATCH alone,
+    the read being a separate entry - and the handler can be called as the other
+    controller calls it, with a body and nothing else. The file is the only place its
+    contents are: the declarations hold where the file is, and nothing out of it.
+    """
+    import inspect
+    import json
+
+    from trixd.utils import declarations
+
+    backend, _, _, _ = _alertmanager_file(tmp_path, monkeypatch, _alertmanager_secrets())
+    parsed = _alertmanager_manifest()
+    ours = {tuple(one.methods): one for one in parsed.endpoints if one.path == "configuration"}
+    assert ours[("PATCH",)].replicate and ours[("PATCH",)].body_schema == "configuration"
+    assert not ours[("GET",)].replicate
+    assert inspect.signature(backend.configuration).parameters["caller"].default is None
+
+    backend.configuration()
+    backend.configuration({"global": {"smtp_auth_password": "S3CR-NEW", "token": "<secret>"}})
+
+    stored = declarations.listing("alertmanager")
+    assert [(one["kind"], one["name"]) for one in stored] == [("config", "")]
+    assert sorted(stored[0]["body"]) == ["alertmanager_url", "config_file", "credentials_file"]
+    assert "S3CR" not in json.dumps(stored)
+
+
+def test_the_alertmanager_configuration_route_reads_and_changes_the_file(rig, tmp_path,
+                                                                        monkeypatch, client,
+                                                                        headers):
+    """
+    Through the route, as a console calls it: `global` reaches the handler under its own
+    name, a section left out of the body is left alone in the file, and the read that
+    follows shows the change with the secret still hidden.
+    """
+    import yaml
+
+    from trixd.core.plugins import loader
+
+    _, path, _, _ = _alertmanager_file(tmp_path, monkeypatch, {
+        "global": {"smtp_from": "a@controller1.cluster", "smtp_auth_password": "S3CR-HELD"},
+        "route": {"receiver": "ops"}, "receivers": [{"name": "ops"}]})
+    assert loader.load(rig, "alertmanager").state == "loaded"
+    url = f"{API_PREFIX}/alertmanager/configuration"
+
+    changed = client.patch(url, headers=headers, json={
+        "global": {"smtp_auth_password": "<secret>", "resolve_timeout": "5m",
+                   "smtp_from": None}})
+
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["written"] is True and changed.json()["reloaded"] == {"ok": True}
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == {
+        "global": {"smtp_auth_password": "S3CR-HELD", "resolve_timeout": "5m"},
+        "route": {"receiver": "ops"}, "receivers": [{"name": "ops"}]}
+    read = client.get(url, headers=headers)
+    assert read.status_code == 200, read.text
+    assert read.json() == changed.json()["configuration"]
+    assert read.json()["global"] == {"smtp_auth_password": "<secret>", "resolve_timeout": "5m"}
+    refused = client.patch(url, headers=headers, json={"global": {"token": "<secret>"}})
+    assert refused.status_code == 400 and "global.token" in refused.text, refused.text
 
 
 def _reported_rig(tmp_path, monkeypatch, replies=None):

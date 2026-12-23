@@ -674,6 +674,25 @@ def test_the_connection_pool_holds_every_caller_that_can_arrive(rig):
         f"ones beyond it wait {database.POOL_TIMEOUT_SECONDS}s and are then refused"
 
 
+def test_the_database_is_made_for_its_owner_only(tmp_path, monkeypatch):
+    """
+    The database holds password digests and what is still owed to the other controller, so
+    nobody else reads it, nor the -wal and -shm files that hold its newest changes.
+    """
+    monkeypatch.setattr(database, "_engine", None)
+    monkeypatch.setattr(database, "_factory", None)
+    before = os.umask(0o022)
+    try:
+        engine = database.start(f"sqlite:///{tmp_path / 'trixd.db'}")
+        with engine.connect():
+            modes = {one.name: stat.S_IMODE(one.stat().st_mode) for one in tmp_path.iterdir()}
+        engine.dispose()
+    finally:
+        os.umask(before)
+
+    assert modes == {"trixd.db": 0o600, "trixd.db-wal": 0o600, "trixd.db-shm": 0o600}
+
+
 def test_the_yaml_writer_takes_libyaml_and_writes_the_same_bytes(tmp_path):
     """
     The per-node read path was deliberately given libyaml's loader and the writer beside it

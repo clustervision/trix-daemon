@@ -18,7 +18,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>
 
 """
-Silences, the alerts they quieten, and what Alertmanager says about itself.
+Silences, the alerts they quieten, what Alertmanager says about itself, and its
+configuration file.
 """
 
 __author__      = "Antoine Schonewille"
@@ -31,19 +32,23 @@ __status__      = "Production"
 
 import os
 import re
+import stat
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import requests
 import urllib3
+import yaml
 
 from trixd.common import logging as trixlog
 from trixd.common.constants import PLUGIN_STATE_LOADED
-from trixd.common.errors import BackendFailure, BadRequest, NotFound
+from trixd.common.errors import BackendFailure, BadRequest, Forbidden, NotFound
 from trixd.common.settings import seconds
 from trixd.core.plugins.registry import current as registry
-from trixd.utils import declarations, tls
+from trixd.plugins.alertmanager import document
+from trixd.utils import blocks, declarations, files, shell, tls
 
 LOGGER = trixlog.get("alertmanager")
 
@@ -57,10 +62,17 @@ DEFAULT_CONFIG: dict = {
     # a path rather than a value so the secret stays out of the declarations the pair
     # replicates to each other, and the account comes from its name.
     "credentials_file": "/etc/trinity/passwords/prometheus/admin.txt",
+    # Each controller's own file, and the only place its contents are held.
+    "config_file": "/trinity/local/etc/prometheus_alertmanager/alertmanager.yml",
 }
 
 # Alertmanager's own API, which this plugin translates to and from. Its routes are not ours.
 API: str = "/api/v2"
+
+# What checks a configuration before it is written, as the installer places it.
+AMTOOL: str = "/usr/local/bin/amtool"
+# One change of the file at a time, from the read it starts with to the write it ends on.
+WRITING = threading.Lock()
 
 # How long an unverified loopback query stays unverified before TLS is tried again. The hour
 # is the daemon's cadence for a fallback pass, and what a reissued certificate waits for.
@@ -107,7 +119,7 @@ class Unreachable(BackendFailure):
 
 class Backend:
     """
-    Alertmanager's silences, alerts and status, in this daemon's own words.
+    Alertmanager's silences, alerts, status and configuration, in this daemon's own words.
     """
 
     def __init__(self) -> None:
@@ -241,6 +253,99 @@ class Backend:
                             "peers": [str(peer.get("address") or "")
                                       for peer in cluster.get("peers") or []]}}
 
+    # ---------------------------------------------------------------- configuration
+
+    def configuration(self, body: dict = None, caller=None) -> dict:
+        """
+        Alertmanager's configuration file with its secrets hidden, or with a body that
+        file changed: checked, written and loaded. The other controller applies the same
+        body to its own file and sends no caller, the caller having been judged here.
+        """
+        path = self._config().get("config_file", DEFAULT_CONFIG["config_file"])
+        if body is None:
+            return document.hidden(self._held(path)[1])
+        # A field the caller left out arrives as None, so only what was sent is merged.
+        sent = {key: value for key, value in body.items() if value is not None}
+        with WRITING:
+            text, held = self._held(path)
+            wanted = document.taken(sent, held, document.hidden(held))
+            added = document.reads(wanted) - document.reads(held)
+            if added and caller is not None and not caller.rootus:
+                # Alertmanager can read files this caller cannot, and sends what it reads.
+                raise Forbidden(f"{sorted(added)[0][0]} names a file Alertmanager reads, "
+                                f"which only rootus may add or change")
+            written = wanted != held
+            if written:
+                self._write(path, text, wanted)
+                LOGGER.info("%s changed %s; the file as it was is %s.bkp",
+                            caller.name if caller else "the other controller", path, path)
+        return {"written": written, "reloaded": self._reload_reported(),
+                "configuration": document.hidden(wanted)}
+
+    def _held(self, path: str) -> tuple:
+        """
+        The configuration file as its text and as a document.
+        """
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                text = handle.read()
+            return text, document.load(text)
+        except OSError as error:
+            raise BackendFailure(f"cannot read {path}: {error}") from None
+        except (ValueError, yaml.YAMLError) as error:
+            # Named by its kind alone: what the parser says quotes the line it stopped at.
+            raise BackendFailure(f"{path} is not a configuration that can be read: "
+                                 f"{type(error).__name__}") from None
+
+    def _write(self, path: str, held: str, wanted: dict) -> None:
+        """
+        Write the configuration where amtool takes it, the file as it was kept as .bkp.
+
+        The candidate stands beside the file, so a relative path in it means what it will
+        mean. The file is written in place, which keeps the owner Alertmanager reads it
+        as, and loses the access of everyone else: it may hold secrets.
+        """
+        text = document.dump(wanted)
+        candidate = files.write(f"{path}.candidate", text, mode=0o600)
+        try:
+            checked = shell.run([AMTOOL, "check-config", candidate])
+        finally:
+            os.unlink(candidate)
+        if not checked.ok:
+            # The reason is on standard output; standard error only counts the files.
+            said = checked.out or checked.err
+            for secret in document.secrets(wanted, document.hidden(wanted)):
+                said = said.replace(secret, document.HIDDEN)
+            raise BadRequest(f"amtool does not take this configuration, so nothing was "
+                             f"written: {said[:500]}")
+        try:
+            files.write(f"{path}.bkp", held, mode=0o600)
+            os.chmod(path, stat.S_IMODE(os.stat(path).st_mode) & ~0o007)
+            blocks.put(path, text)
+        except (OSError, BackendFailure) as error:
+            try:
+                blocks.put(path, held)
+                state = "is as it was"
+            except OSError:
+                state = "could not be put back"
+            raise BackendFailure(f"cannot write {path} ({error}); the file "
+                                 f"{state}") from None
+
+    def _reload_reported(self) -> dict:
+        """
+        Have Alertmanager load its file, and say in the answer whether it did.
+
+        Never raised: the file is written either way, and an error here would have the
+        other controller's copy of this call queued and applied again later, over
+        whatever was changed in between.
+        """
+        try:
+            self._call("POST", "/-/reload", api="")
+        except BackendFailure as error:
+            LOGGER.error("Alertmanager did not load its configuration: %s", error.message)
+            return {"ok": False, "message": error.message[:500]}
+        return {"ok": True}
+
     # ---------------------------------------------------------------- reaching it
 
     def _credentials(self) -> tuple:
@@ -264,9 +369,10 @@ class Backend:
         return (os.path.splitext(os.path.basename(path))[0], password, path)
 
     def _call(self, method: str, path: str, body: dict = None, missing: str = "",
-              refusal: str = ""):
+              refusal: str = "", api: str = API):
         """
-        One request to Alertmanager. Its certificate is verified against the system trust
+        One request to Alertmanager, under its API unless `api` says otherwise, as its
+        reload is. Its certificate is verified against the system trust
         store, which is where the cluster CA is installed; the first call is also the probe
         that finds a loopback address the certificate does not carry.
         """
@@ -282,7 +388,7 @@ class Backend:
                 # The store is asked for inside the try, so a system without one is a
                 # verification that cannot succeed and is answered where a failed one is -
                 # never by asking anyway.
-                answer = requests.request(method, f"{url}{API}{path}", json=body,
+                answer = requests.request(method, f"{url}{api}{path}", json=body,
                                           auth=(account, password), timeout=TIMEOUT,
                                           verify=tls.system_trust() if verify else False)
             except requests.exceptions.SSLError as error:
