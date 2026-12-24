@@ -6599,6 +6599,116 @@ def test_the_hostnames_reported_are_the_ones_prometheus_scrapes(rig, tmp_path, m
     assert asked[-1]["params"] == {"query": "max by (hostname) (up)"}, asked[-1]
 
 
+HARDWARE = f"{API_PREFIX}/prometheus/reported/hardware"
+
+
+@pytest.mark.parametrize("named, matched", [
+    ("node001.cluster", "node001.cluster"),
+    ("no%22de%5C.%2A", 'no\\"de\\\\.*')])
+def test_the_hardware_reported_is_asked_for_one_node_by_its_whole_hostname(
+        rig, tmp_path, monkeypatch, named, matched):
+    """
+    Over HTTP, as AlertX asks. The hostname is an equality matcher with the name quoted, so
+    a name is never read as a pattern or as PromQL, and the answer is one node's parts with
+    every label Prometheus holds for them.
+    """
+    parts = [{"metric": {"__name__": "lshw_device", "id": "cpu:0", "class": "processor",
+                         "hostname": "node001.cluster", "product": 'EPYC 7543 2.5"'},
+              "value": [0, "1"]},
+             {"metric": {"__name__": "lshw_device", "id": "bank:0", "class": "memory",
+                         "hostname": "node001.cluster", "slot": "DIMM_A1"}, "value": [0, "1"]}]
+    client, headers, asked = _reported_over_http(rig, tmp_path, monkeypatch, {
+        "/query": (200, {"status": "success", "data": {"result": parts}})})
+
+    answer = client.get(f"{HARDWARE}/{named}", headers=headers)
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"count": 2, "components": [one["metric"] for one in parts]}
+    assert [one["params"] for one in asked if one["url"].endswith("/api/v1/query")] == [
+        {"query": f'lshw_device{{hostname="{matched}", '
+                  f'id=~"(cpu|display|network|disk|bank)(:.*)?"}}'}], asked
+
+
+def test_the_parts_of_an_inventory_are_matched_with_and_without_their_number():
+    """
+    PromQL matches an expression against the whole id, and lshw numbers a part it finds
+    more than one of, so a kind named bare would leave every numbered one out.
+    """
+    import re
+
+    from trixd.plugins.prometheus import backend as prometheus
+
+    ids = ["cpu", "cpu:0", "disk:1", "network:0", "display:0", "bank:0",
+           "cdrom", "cache:0", "memory", "firmware", "cpufreq"]
+
+    assert [one for one in ids if re.fullmatch(prometheus.HW_PARTS, one)] == ids[:6]
+
+
+def test_a_host_prometheus_holds_no_hardware_for_is_answered_as_none(rig, tmp_path,
+                                                                     monkeypatch):
+    """
+    A name nothing is scraped under is no error: the page says the node has no hardware
+    configuration, as it does for a node that is switched off.
+    """
+    client, headers, _ = _reported_over_http(rig, tmp_path, monkeypatch, {
+        "/query": (200, {"status": "success", "data": {"result": []}})})
+
+    answer = client.get(f"{HARDWARE}/nobody.cluster", headers=headers)
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"count": 0, "components": []}
+
+
+def test_the_hardware_reported_needs_a_reader_and_asks_prometheus_nothing_for_less(
+        rig, tmp_path, monkeypatch):
+    """
+    A login without a role is refused before Prometheus is asked; a reader is answered.
+    """
+    client, headers, asked = _reported_over_http(rig, tmp_path, monkeypatch, None)
+    made = client.put(f"{API_PREFIX}/identity/users/nina", json={"password": "pw"},
+                      headers=headers)
+    assert made.status_code == 200, made.text
+    token = client.post(f"{API_PREFIX}/auth/token", json={"username": "nina", "password": "pw"})
+    nobody = {"x-access-tokens": token.json()["token"]}
+    reader = {"x-access-tokens": _reader_token(client, headers)}
+    before = len(asked)
+
+    refused = client.get(f"{HARDWARE}/node001.cluster", headers=nobody)
+
+    assert refused.status_code == 403, refused.text
+    assert len(asked) == before, asked[before:]
+    assert client.get(f"{HARDWARE}/node001.cluster", headers=reader).status_code == 200
+
+
+@pytest.mark.parametrize("failing, said", [
+    ("away", "Prometheus is not answering"), ("error", "too many concurrent queries")])
+def test_hardware_prometheus_cannot_give_is_a_502_with_its_reason_not_an_empty_node(
+        rig, tmp_path, monkeypatch, failing, said):
+    """
+    Answered empty, a Prometheus that is away or refuses the query would read as a node
+    without hardware.
+    """
+    from trixd.plugins.prometheus import backend as prometheus
+
+    client, headers, _ = _reported_over_http(rig, tmp_path, monkeypatch, {
+        "/query": (200, {"status": "error", "errorType": "unavailable",
+                         "error": "too many concurrent queries"})})
+
+    def refusing(url, **kwargs):
+        """
+        A Prometheus that is not listening.
+        """
+        raise prometheus.requests.exceptions.ConnectionError("connection refused")
+
+    if failing == "away":
+        monkeypatch.setattr(prometheus.requests, "get", refusing)
+
+    answer = client.get(f"{HARDWARE}/node001.cluster", headers=headers)
+
+    assert answer.status_code == 502, answer.text
+    assert said in answer.json()["message"], answer.text
+
+
 def test_a_rule_prometheus_cannot_evaluate_carries_its_error_and_is_counted(rig, tmp_path,
                                                                             monkeypatch):
     """

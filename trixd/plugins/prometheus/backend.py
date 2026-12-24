@@ -130,6 +130,8 @@ HW_METRIC: str = "lshw_device"
 HW_GROUP: str = "trinityx_hw"
 HW_ALERT: str = "MissingHardwareComponent"
 HW_CLASSES: str = "processor|memory|disk|network|display"
+# The parts an inventory of one node lists, by the id lshw gives them.
+HW_PARTS: str = "(cpu|display|network|disk|bank)(:.*)?"
 # What a hardware rule carries, as this daemon and Luna's generator write one.
 HW_RULE_KEYS: frozenset = frozenset(("alert", "expr", "for", "labels", "annotations"))
 HW_DESCRIPTION: str = ("Hardware component {{ $labels.class }} with {{ $labels.product }} "
@@ -1144,6 +1146,14 @@ class Backend:
                 for one in self.instant("max by (hostname) (up)")}
         names = sorted(name for name in held if name)
         return {"count": len(names), "hostnames": names}
+
+    def reported_hardware(self, node: str) -> dict:
+        """
+        The parts lshw reports for one node, each as the labels of its series. The hostname
+        is matched whole, so the answer is one node's however many Prometheus scrapes.
+        """
+        held = self.instant(f'{HW_METRIC}{{hostname="{quoted(node)}", id=~"{HW_PARTS}"}}')
+        return {"count": len(held), "components": [one.get("metric") or {} for one in held]}
 
     def _reported(self, path: str) -> dict:
         """

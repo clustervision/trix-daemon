@@ -786,3 +786,29 @@ endpoints:
         hostnames: [controller1.cluster, node001.cluster]
     errors:
       502: Prometheus did not answer, or answered that it could not
+
+  - path: reported/hardware/<node>
+    methods: [GET]
+    minimum: reader
+    handler: reported_hardware
+    summary: The hardware Prometheus holds for one node
+    description: |
+      The processors, memory banks, disks, network and display adapters `lshw` reports for
+      one node right now, each as the labels of its series. The node's hardware rules are
+      generated from the same metric with a selection of their own;
+      `GET /api/v1/prometheus/hw-rules/<node>` answers them.
+
+      The node is named by the `hostname` label of its targets, as `reported/hostnames`
+      lists it, and matched whole. A host Prometheus holds no hardware for is answered
+      with a count of 0, not an error: a node that is switched off, one whose hardware
+      exporter has not been scraped yet, and a name nothing is scraped under read the same.
+    params:
+      node: {description: "The node, by the hostname Prometheus labels it with", example: node001.cluster}
+    response:
+      description: The parts, counted
+      example:
+        count: 1
+        components:
+          - {__name__: lshw_device, hostname: node001.cluster, luna_group: compute-group, exporter: lshw, id: "bank:0", class: memory, description: "DIMM DDR4 Synchronous 2666 MHz", vendor: Samsung, product: M393A4K40CB2-CTD, serial: 37A1B2C3, size: "34359738368", slot: DIMM_A1}
+    errors:
+      502: Prometheus did not answer, or answered that it could not

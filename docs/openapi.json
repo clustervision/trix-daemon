@@ -8257,6 +8257,119 @@
         "x-trixd-minimum": "reader"
       }
     },
+    "/api/v1/prometheus/reported/hardware/{node}": {
+      "get": {
+        "description": "The processors, memory banks, disks, network and display adapters `lshw` reports for\none node right now, each as the labels of its series. The node's hardware rules are\ngenerated from the same metric with a selection of their own;\n`GET /api/v1/prometheus/hw-rules/<node>` answers them.\n\nThe node is named by the `hostname` label of its targets, as `reported/hostnames`\nlists it, and matched whole. A host Prometheus holds no hardware for is answered\nwith a count of 0, not an error: a node that is switched off, one whose hardware\nexporter has not been scraped yet, and a name nothing is scraped under read the same.\n\n**Access:** reader or above: reader, operator, manager and rootus",
+        "operationId": "prometheus_reported_hardware_get_api_v1_prometheus_reported_hardware__node__get",
+        "parameters": [
+          {
+            "description": "The node, by the hostname Prometheus labels it with",
+            "examples": {
+              "example": {
+                "value": "node001.cluster"
+              }
+            },
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "description": "The node, by the hostname Prometheus labels it with",
+              "title": "Node",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "components": [
+                    {
+                      "__name__": "lshw_device",
+                      "class": "memory",
+                      "description": "DIMM DDR4 Synchronous 2666 MHz",
+                      "exporter": "lshw",
+                      "hostname": "node001.cluster",
+                      "id": "bank:0",
+                      "luna_group": "compute-group",
+                      "product": "M393A4K40CB2-CTD",
+                      "serial": "37A1B2C3",
+                      "size": "34359738368",
+                      "slot": "DIMM_A1",
+                      "vendor": "Samsung"
+                    }
+                  ],
+                  "count": 1
+                },
+                "schema": {}
+              }
+            },
+            "description": "The parts, counted"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "message": "a valid token is missing"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No token, or one that is not valid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "message": "this needs manager; you hold reader"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The caller's role is below this route's minimum"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Prometheus did not answer, or answered that it could not"
+          }
+        },
+        "security": [
+          {
+            "token": []
+          },
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The hardware Prometheus holds for one node",
+        "tags": [
+          "prometheus"
+        ],
+        "x-trixd-access": "role",
+        "x-trixd-minimum": "reader"
+      }
+    },
     "/api/v1/prometheus/reported/hostnames": {
       "get": {
         "description": "Every value the `hostname` label has among the targets Prometheus scrapes, whether\nthe target answers or not: Luna's nodes and controllers, the targets outside Luna\nthat carry the label, and those of a job a site added itself. It is asked of\nPrometheus, so it is what is scraped now, where\n`GET /api/v1/prometheus/renders/targets` is what trixd hands it for Luna's own.\n\n**Access:** reader or above: reader, operator, manager and rootus",
