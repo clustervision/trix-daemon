@@ -32,6 +32,7 @@ __status__      = "Production"
 import copy
 import glob
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -132,6 +133,22 @@ HW_ALERT: str = "MissingHardwareComponent"
 HW_CLASSES: str = "processor|memory|disk|network|display"
 # The parts an inventory of one node lists, by the id lshw gives them.
 HW_PARTS: str = "(cpu|display|network|disk|bank)(:.*)?"
+# How far back a name counts as held, and how many of them one answer carries: a label
+# can have a value per job.
+LISTED_SINCE: int = 3600
+LISTED: int = 10000
+# An expression of a caller's own is asked over a window and a step fixed here, so the
+# caller chooses the expression and nothing else.
+QUERY_SPAN: int = 300
+QUERY_STEP: int = 15
+# Prometheus gives up before whoever waits for this daemon does.
+QUERY_SECONDS: int = 8
+# What is read of the answer, which is held in memory, and the series passed on.
+QUERY_BYTES: int = 4 << 20
+QUERY_SERIES: int = 50
+# What Prometheus calls an expression it will not or cannot answer; any other error is
+# its own trouble.
+QUERY_MISTAKES: tuple = ("bad_data", "execution", "timeout", "canceled")
 # What a hardware rule carries, as this daemon and Luna's generator write one.
 HW_RULE_KEYS: frozenset = frozenset(("alert", "expr", "for", "labels", "annotations"))
 HW_DESCRIPTION: str = ("Hardware component {{ $labels.class }} with {{ $labels.product }} "
@@ -1155,14 +1172,40 @@ class Backend:
         held = self.instant(f'{HW_METRIC}{{hostname="{quoted(node)}", id=~"{HW_PARTS}"}}')
         return {"count": len(held), "components": [one.get("metric") or {} for one in held]}
 
-    def _reported(self, path: str) -> dict:
+    def reported_labels(self) -> dict:
+        """
+        The label names of what Prometheus scraped lately, which a selector is written from.
+        """
+        return self._listed("/labels", "names")
+
+    def reported_label_values(self, label: str, exporter: str = "") -> dict:
+        """
+        The values one label has among what Prometheus scraped lately; with an exporter
+        named, among its series only.
+        """
+        # It becomes part of the path asked of Prometheus.
+        if not exporters.LABEL_NAME.fullmatch(label):
+            raise BadRequest(f"{label!r} is not a label name")
+        among = {"match[]": f'{{exporter="{quoted(exporter)}"}}'} if exporter else {}
+        return self._listed(f"/label/{label}/values", "values", among)
+
+    def _listed(self, path: str, key: str, among: dict = None) -> dict:
+        """
+        One of Prometheus' lists of names, cut at LISTED and saying so.
+        """
+        held = self._reported(path, {**(among or {}), "limit": LISTED + 1,
+                                     "start": int(time.time()) - LISTED_SINCE}) or []
+        return {"count": min(len(held), LISTED), "truncated": len(held) > LISTED,
+                key: held[:LISTED]}
+
+    def _reported(self, path: str, params: dict = None) -> dict:
         """
         What Prometheus answers under one of its own read routes.
 
         An error document is raised rather than shaped: Prometheus answers one with 200,
         and nothing firing and not being able to ask read the same once it is.
         """
-        document = self._call(path).json() or {}
+        document = self._call(path, params).json() or {}
         if document.get("status") != "success":
             raise BackendFailure(f"Prometheus answered an error at {API}{path}: "
                                  f"{document.get('error') or document.get('status') or '?'}")
@@ -1178,6 +1221,28 @@ class Backend:
                                  f"{document.get('error') or document.get('status') or '?'}")
         return (document.get("data") or {}).get("result") or []
 
+    def query(self, body: dict = None) -> dict:
+        """
+        What Prometheus answers an expression of the caller's over the last minutes, which
+        is how a rule is tried before it is saved. Nothing is written.
+        """
+        promql = str((body or {}).get("promql") or "")
+        if not promql.strip():
+            raise BadRequest("promql is needed: the expression to ask Prometheus")
+        end = int(time.time())
+        document = self._bounded("/query_range", {
+            "query": promql, "start": end - QUERY_SPAN, "end": end,
+            "step": QUERY_STEP, "timeout": f"{QUERY_SECONDS}s"})
+        if document.get("status") != "success":
+            reason = document.get("error") or document.get("status") or "?"
+            if document.get("errorType") in QUERY_MISTAKES:
+                raise BadRequest(f"Prometheus does not take this expression: {reason}")
+            raise BackendFailure(f"Prometheus answered an error for a query: {reason}")
+        held = (document.get("data") or {}).get("result") or []
+        return {"count": len(held),
+                "series": [{"labels": one.get("metric") or {}, "points": one.get("values") or []}
+                           for one in held[:QUERY_SERIES]]}
+
     # ------------------------------------------------------- reaching Prometheus
 
     def _query(self, query: str):
@@ -1186,12 +1251,15 @@ class Backend:
         """
         return self._call("/query", {"query": query})
 
-    def _call(self, path: str, params: dict = None):
+    def _call(self, path: str, params: dict = None, unread: bool = False):
         """
         One request to Prometheus. Its certificate is verified against the system trust
         store, which is where the cluster CA is installed; the first call is also the probe
         that finds a loopback address the certificate does not carry, so the rules go on
         being written there.
+
+        `unread` hands the answer back whatever its status and with its body still to
+        read, for a caller that bounds what it takes and passes on Prometheus' reason.
         """
         configured = self._config().get("prometheus_url", DEFAULT_CONFIG["prometheus_url"])
         url = self.prometheus_url or configured
@@ -1204,7 +1272,7 @@ class Backend:
                 # verification that cannot succeed and is answered where a failed one is -
                 # never by asking anyway.
                 answer = requests.get(f"{url}{API}{path}", params=params,
-                                      timeout=20,
+                                      timeout=20, stream=unread,
                                       verify=tls.system_trust() if verify else False)
             except requests.exceptions.SSLError as error:
                 # The controller's certificate carries the box's own names, never localhost,
@@ -1224,13 +1292,39 @@ class Backend:
                 upgraded = True
                 continue
             break
-        if answer.status_code >= 400:
+        if answer.status_code >= 400 and not unread:
             raise BackendFailure(f"Prometheus answered {answer.status_code} at {url}")
         if url != (self.prometheus_url or configured):
             LOGGER.warning("Prometheus answers on %s, not %s; using that from now on",
                            url, configured)
             self.prometheus_url = url
         return answer
+
+    def _bounded(self, path: str, params: dict) -> dict:
+        """
+        What Prometheus answers an expression of the caller's with, a refusal included,
+        read to QUERY_BYTES and no further: the answer is held in memory.
+        """
+        answer = self._call(path, params, unread=True)
+        taken = b""
+        try:
+            for chunk in answer.iter_content(65536):
+                taken += chunk
+                if len(taken) > QUERY_BYTES:
+                    raise BadRequest(
+                        f"the expression answers more than {QUERY_BYTES >> 20} MiB, which "
+                        f"is more than is read of one answer; narrow it, to one group for "
+                        f"instance")
+            document = json.loads(taken)
+        except requests.RequestException as error:
+            raise BackendFailure(f"Prometheus is not answering: {error}") from None
+        except ValueError:
+            document = None
+        finally:
+            answer.close()
+        if not isinstance(document, dict):
+            return {"error": f"it answered {answer.status_code} and no document"}
+        return document
 
     # --------------------------------------------------------------- exporters
 

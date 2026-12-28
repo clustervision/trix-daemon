@@ -54,6 +54,11 @@ schemas:
         Exporter name to false to switch it off here, true to take the baseline, or the fields
         to change. A name the baseline does not have is defined by saying it here.
       example: {lshw: false, node: {interval: 15s}, storcli: {port: 14211}}
+  query:
+    promql:
+      type: string
+      description: The expression, as it would stand in a rule's `expr`
+      example: "avg(node_load1) by (hostname) > 8"
   hw_rename:
     was:
       type: string
@@ -811,4 +816,80 @@ endpoints:
         components:
           - {__name__: lshw_device, hostname: node001.cluster, luna_group: compute-group, exporter: lshw, id: "bank:0", class: memory, description: "DIMM DDR4 Synchronous 2666 MHz", vendor: Samsung, product: M393A4K40CB2-CTD, serial: 37A1B2C3, size: "34359738368", slot: DIMM_A1}
     errors:
+      502: Prometheus did not answer, or answered that it could not
+
+  - path: reported/labels
+    methods: [GET]
+    minimum: reader
+    handler: reported_labels
+    summary: The label names Prometheus holds
+    description: |
+      Every label name among the series Prometheus scraped in the last hour, which is what
+      a selector in a rule is written from. At most 10000 names are answered, and
+      `truncated` says when there were more.
+    response:
+      description: The names, in the order Prometheus gives them, counted
+      example:
+        count: 4
+        truncated: false
+        names: [__name__, exporter, hostname, luna_group]
+    errors:
+      502: Prometheus did not answer, or answered that it could not
+
+  - path: reported/labels/<label>
+    methods: [GET]
+    minimum: reader
+    handler: reported_label_values
+    summary: The values one label has in Prometheus
+    description: |
+      Every value of one label among the series Prometheus scraped in the last hour:
+      `exporter` for the exporters, `luna_group` for the groups, `__name__` for the metric
+      names. With `exporter` only the series of that exporter are looked at, so
+      `reported/labels/__name__?exporter=node` answers the metrics the node exporter gives.
+
+      A label Prometheus does not hold is answered with a count of 0, not an error. At
+      most 10000 values are answered, and `truncated` says when there were more: a label
+      such as a job number has a value per job.
+    params:
+      label: {description: "The label, by its name", example: luna_group}
+    query:
+      exporter: {description: "An exporter, by the value of the `exporter` label; leave it out for every series", example: node}
+    response:
+      description: The values, in the order Prometheus gives them, counted
+      example:
+        count: 2
+        truncated: false
+        values: [compute, gpu]
+    errors:
+      400: The label is not a label name
+      502: Prometheus did not answer, or answered that it could not
+
+  - path: query
+    methods: [POST]
+    minimum: manager
+    handler: query
+    schema: query
+    summary: Ask Prometheus an expression, as a rule's writer tries one
+    description: |
+      A PromQL expression, asked of Prometheus at every 15 seconds of the last five
+      minutes, so the writer of a rule sees that Prometheus takes the expression and
+      what it answers. The window and the step are this daemon's and cannot be sent. The
+      expression is the caller's own and decides which data is read: with `offset` or a
+      subquery it reaches as far back as Prometheus keeps data. Nothing is written and
+      no rule changes; saving one is `PATCH /api/v1/prometheus/rules`.
+
+      `count` is of every series the expression answered, and `series` carries the first
+      50 of them, each with its labels and its points as `[time, "value"]`. An expression
+      Prometheus does not parse, cannot answer or does not finish within 8 seconds is a
+      400 with its own words, and so is one whose answer is larger than 4 MiB.
+    request_example: {promql: "avg(node_load1) by (hostname) > 8"}
+    response:
+      description: The series the expression answered, counted, with the first of them
+      example:
+        count: 1
+        series:
+          - labels: {hostname: node001.cluster}
+            points: [[1798465163, "9.2"], [1798465178, "9.4"]]
+    errors:
+      400: No expression, one Prometheus does not take, or one that answers too much
       502: Prometheus did not answer, or answered that it could not
