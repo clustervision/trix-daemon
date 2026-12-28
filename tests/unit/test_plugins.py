@@ -29,9 +29,11 @@ __maintainer__  = "Sumit Sharma"
 __email__       = "sumit.sharma@clustervision.com"
 __status__      = "Production"
 
+import json
 import logging
 import os
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -6503,7 +6505,9 @@ def _reported_rig(tmp_path, monkeypatch, replies=None):
                       "verify": kwargs.get("verify")})
         status, document = (replies or {}).get(url.split(prometheus.API, 1)[-1],
                                                (200, {"status": "success", "data": {}}))
-        return SimpleNamespace(status_code=status, text="", json=lambda: document)
+        return SimpleNamespace(status_code=status, text="", json=lambda: document,
+                               iter_content=lambda size: iter([json.dumps(document).encode()]),
+                               close=lambda: None)
 
     monkeypatch.setattr(prometheus.requests, "get", answering)
     return backend, asked
@@ -6707,6 +6711,211 @@ def test_hardware_prometheus_cannot_give_is_a_502_with_its_reason_not_an_empty_n
 
     assert answer.status_code == 502, answer.text
     assert said in answer.json()["message"], answer.text
+
+
+LABELS = f"{API_PREFIX}/prometheus/reported/labels"
+QUERY = f"{API_PREFIX}/prometheus/query"
+
+
+@pytest.mark.parametrize("route, path, among, key", [
+    (LABELS, "/labels", {}, "names"),
+    (f"{LABELS}/luna_group", "/label/luna_group/values", {}, "values"),
+    (f"{LABELS}/__name__?exporter=no%22de", "/label/__name__/values",
+     {"match[]": '{exporter="no\\"de"}'}, "values")])
+def test_the_names_reported_are_prometheus_own_lists_of_the_last_hour(
+        rig, tmp_path, monkeypatch, route, path, among, key):
+    """
+    Over HTTP, as AlertX asks: the label names, the values of one label, and those among
+    one exporter's series, with the exporter quoted so it is never read as PromQL.
+    """
+    client, headers, asked = _reported_over_http(rig, tmp_path, monkeypatch, {
+        path: (200, {"status": "success", "data": ["compute", "gpu"]})})
+
+    answer = client.get(route, headers=headers)
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"count": 2, "truncated": False, key: ["compute", "gpu"]}
+    sent = asked[-1]["params"]
+    assert asked[-1]["url"].endswith(f"/api/v1{path}"), asked[-1]
+    assert {name: sent[name] for name in sent if name != "start"} == {**among, "limit": 10001}
+    assert 3590 <= time.time() - sent["start"] <= 3610, sent
+
+
+def test_a_list_longer_than_is_answered_is_cut_and_says_so(rig, tmp_path, monkeypatch):
+    """
+    A label can have a value per job. Cut without a word, the list would read as whole.
+    """
+    client, headers, _ = _reported_over_http(rig, tmp_path, monkeypatch, {
+        "/label/jobid/values": (200, {"status": "success",
+                                      "data": [str(one) for one in range(10001)]})})
+
+    answer = client.get(f"{LABELS}/jobid", headers=headers)
+
+    assert answer.status_code == 200, answer.text
+    held = answer.json()
+    assert (held["count"], held["truncated"], len(held["values"])) == (10000, True, 10000)
+
+
+@pytest.mark.parametrize("named", ["%2E%2E", "host-name", "9lives", "a%22b"])
+def test_a_label_that_is_no_label_name_is_refused_and_prometheus_is_not_asked(
+        rig, tmp_path, monkeypatch, named):
+    """
+    The label becomes part of the path asked of Prometheus, where two dots name the
+    route above.
+    """
+    client, headers, asked = _reported_over_http(rig, tmp_path, monkeypatch, None)
+    before = len(asked)
+
+    answer = client.get(f"{LABELS}/{named}", headers=headers)
+
+    assert answer.status_code == 400, answer.text
+    assert len(asked) == before, asked[before:]
+
+
+def test_an_expression_is_asked_over_the_window_this_daemon_fixes(rig, tmp_path,
+                                                                  monkeypatch):
+    """
+    The caller gives the expression and nothing else: a window or a step sent along, in
+    the body or the address, is not passed on. Every series is counted and the first fifty
+    are answered. Prometheus' certificate is checked as on every other read.
+    """
+    series = [{"metric": {"hostname": f"node{one:03d}"}, "values": [[1798465163, "9.2"]]}
+              for one in range(51)]
+    client, headers, asked = _reported_over_http(rig, tmp_path, monkeypatch, {
+        "/query_range": (200, {"status": "success",
+                               "data": {"resultType": "matrix", "result": series}})})
+
+    answer = client.post(f"{QUERY}?start=0&step=1", headers=headers, json={
+        "promql": "avg(node_load1) by (hostname) > 8", "start": "0", "step": "1", "timeout": "1h"})
+
+    assert answer.status_code == 200, answer.text
+    held = answer.json()
+    assert (held["count"], len(held["series"])) == (51, 50), held["count"]
+    assert held["series"][0] == {"labels": {"hostname": "node000"},
+                                 "points": [[1798465163, "9.2"]]}
+    sent = asked[-1]["params"]
+    assert asked[-1]["url"].endswith("/api/v1/query_range"), asked[-1]
+    assert (sent["query"], sent["step"], sent["timeout"], sent["end"] - sent["start"]) == \
+        ("avg(node_load1) by (hostname) > 8", 15, "8s", 300), sent
+    assert abs(time.time() - sent["end"]) < 10, sent
+    assert asked[-1]["verify"], asked[-1]
+
+
+def test_an_expression_is_asked_for_a_manager_only_and_the_lists_for_a_reader(
+        rig, tmp_path, monkeypatch):
+    """
+    A reader sees the lists; running an expression of one's own is for who may write rules.
+    """
+    client, headers, asked = _reported_over_http(rig, tmp_path, monkeypatch, None)
+    reader = {"x-access-tokens": _reader_token(client, headers)}
+    before = len(asked)
+
+    refused = client.post(QUERY, headers=reader, json={"promql": "up"})
+
+    assert refused.status_code == 403, refused.text
+    assert len(asked) == before, asked[before:]
+    assert client.get(f"{LABELS}/exporter", headers=reader).status_code == 200
+    assert client.get(LABELS, headers=reader).status_code == 200
+    assert client.post(QUERY, headers=headers, json={"promql": "up"}).status_code == 200
+
+
+@pytest.mark.parametrize("status, document, answered, said", [
+    (400, {"status": "error", "errorType": "bad_data",
+           "error": 'invalid parameter "query": 1:24: parse error: unexpected character'},
+     400, "1:24: parse error"),
+    (422, {"status": "error", "errorType": "execution",
+           "error": "many-to-many matching not allowed"}, 400, "many-to-many"),
+    (503, {"status": "error", "errorType": "timeout",
+           "error": "query timed out in expression evaluation"}, 400, "timed out"),
+    (500, {"status": "error", "errorType": "internal", "error": "tsdb is closing"},
+     502, "tsdb is closing"),
+    (502, "<html>bad gateway</html>", 502, "it answered 502 and no document")])
+def test_an_expression_prometheus_does_not_take_is_a_400_with_its_words(
+        rig, tmp_path, monkeypatch, status, document, answered, said):
+    """
+    The writer of a rule is told what Prometheus makes of the expression. Trouble that
+    is Prometheus' own stays a 502, so it does not read as a wrong expression.
+    """
+    client, headers, _ = _reported_over_http(rig, tmp_path, monkeypatch, {
+        "/query_range": (status, document)})
+
+    answer = client.post(QUERY, headers=headers, json={"promql": "up >"})
+
+    assert answer.status_code == answered, answer.text
+    assert said in answer.json()["message"], answer.text
+
+
+def test_an_answer_larger_than_is_read_is_refused_part_way(rig, tmp_path, monkeypatch):
+    """
+    The answer is held in memory, and an expression that matches every series answers
+    hundreds of megabytes on a large cluster.
+    """
+    from types import SimpleNamespace
+
+    from trixd.plugins.prometheus import backend as prometheus
+
+    client, headers, _ = _reported_over_http(rig, tmp_path, monkeypatch, None)
+    read = []
+
+    def chunks(size):
+        """
+        Megabyte after megabyte, counting what is taken.
+        """
+        for _ in range(64):
+            read.append(1)
+            yield b" " * (1 << 20)
+
+    monkeypatch.setattr(prometheus.requests, "get", lambda url, **kwargs: SimpleNamespace(
+        status_code=200, text="", iter_content=chunks, close=lambda: read.append("closed")))
+
+    answer = client.post(QUERY, headers=headers, json={"promql": '{__name__=~".+"}'})
+
+    assert answer.status_code == 400, answer.text
+    assert "more than 4 MiB" in answer.json()["message"], answer.text
+    assert read == [1] * 5 + ["closed"], read
+
+
+@pytest.mark.parametrize("sent, answered", [({}, 422), ({"promql": "  "}, 400)])
+def test_no_expression_is_refused_and_prometheus_is_not_asked(rig, tmp_path, monkeypatch,
+                                                              sent, answered):
+    """
+    Prometheus would answer its own parse error for an empty query, about a parameter the
+    caller never sent.
+    """
+    client, headers, asked = _reported_over_http(rig, tmp_path, monkeypatch, None)
+    before = len(asked)
+
+    answer = client.post(QUERY, headers=headers, json=sent)
+
+    assert answer.status_code == answered, answer.text
+    assert "promql" in answer.text, answer.text
+    assert len(asked) == before, asked[before:]
+
+
+def test_prometheus_going_away_while_its_answer_is_read_is_a_502(rig, tmp_path, monkeypatch):
+    """
+    The answer is read after the call returned, so a connection lost there is caught there.
+    """
+    from types import SimpleNamespace
+
+    from trixd.plugins.prometheus import backend as prometheus
+
+    client, headers, _ = _reported_over_http(rig, tmp_path, monkeypatch, None)
+
+    def breaking(size):
+        """
+        A connection that drops after the headers.
+        """
+        raise prometheus.requests.exceptions.ChunkedEncodingError("connection broken")
+        yield b""
+
+    monkeypatch.setattr(prometheus.requests, "get", lambda url, **kwargs: SimpleNamespace(
+        status_code=200, text="", iter_content=breaking, close=lambda: None))
+
+    answer = client.post(QUERY, headers=headers, json={"promql": "up"})
+
+    assert answer.status_code == 502, answer.text
+    assert "Prometheus is not answering" in answer.json()["message"], answer.text
 
 
 def test_a_rule_prometheus_cannot_evaluate_carries_its_error_and_is_counted(rig, tmp_path,
