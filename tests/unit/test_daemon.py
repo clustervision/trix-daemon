@@ -740,7 +740,10 @@ def _luna_knowing_every_node(monkeypatch, measurement: str = "") -> None:
     from trixd.api.v1 import auth as auth_routes
 
     luna = SimpleNamespace(node=lambda name: {"name": name, "tpm_sha256": measurement},
-                           enforcing_security=lambda: bool(measurement))
+                           enforcing_security=lambda: bool(measurement),
+                           verify_proof=lambda name, presented: (
+                               ("proven", "") if presented == {"tpm_sha256": measurement}
+                               else ("refused", "invalid TPM information")))
     monkeypatch.setattr(auth_routes.nodes, "current", lambda: luna)
 
 
@@ -838,22 +841,23 @@ def test_the_node_account_counts_for_a_local_user_only(rig, client, monkeypatch)
 
 def test_the_node_account_opens_nothing_when_security_is_on(rig, client, monkeypatch):
     """
-    With the cluster enforcing a measurement the node account's credential is not read at
-    all, and the measurement still opens the door.
+    With the cluster enforcing a measurement the node account's credential opens nothing
+    alone, and neither does the measurement: the two together do.
     """
     _luna_knowing_every_node(monkeypatch, measurement="abc123")
+    account = _node_account()
+    assert client.post(f"{API_PREFIX}/auth/node/node001", json=account).status_code == 401
     assert client.post(f"{API_PREFIX}/auth/node/node001",
-                       json=_node_account()).status_code == 401
+                       json={"tpm_sha256": "abc123"}).status_code == 401
     assert client.post(f"{API_PREFIX}/auth/node/node001",
-                       json={"tpm_sha256": "abc123"}).status_code == 201
+                       json={"tpm_sha256": "abc123", **account}).status_code == 201
 
 
 def test_a_measurement_that_is_not_ascii_is_refused_rather_than_crashing(rig, client,
                                                                            monkeypatch):
     """
-    The measurement is compared in constant time now, and the obvious way to write that
-    refuses a non-ASCII str outright - which would turn a wrong measurement from a refusal
-    into a 500. It arrives off the wire, so it is compared as bytes.
+    The measurement arrives off the wire and is verified with Luna as it came: one that is
+    not ASCII is a wrong measurement and a refusal, never a 500.
     """
     from trixd.api.v1 import auth as auth_routes
 
@@ -874,17 +878,27 @@ def test_a_measurement_that_is_not_ascii_is_refused_rather_than_crashing(rig, cl
             """
             return True
 
+        def verify_proof(self, name, presented):
+            """
+            What this stubbed Luna makes of the measurement presented.
+            """
+            if presented == {"tpm_sha256": "abc123"}:
+                return "proven", ""
+            return "refused", "invalid TPM information"
+
     monkeypatch.setattr(auth_routes.nodes, "current", lambda: Stub())
+    account = {"username": "tester", "password": "secret"}
     answer = client.post(f"{API_PREFIX}/auth/node/node001",
-                         json={"tpm_sha256": "abc123\u00e9"})
+                         json={"tpm_sha256": "abc123\u00e9", **account})
     assert answer.status_code == 401, answer.text
     assert client.post(f"{API_PREFIX}/auth/node/node001",
-                       json={"tpm_sha256": "abc123"}).status_code == 201
+                       json={"tpm_sha256": "abc123", **account}).status_code == 201
 
 
 def test_a_node_token_needs_a_matching_measurement_when_security_is_on(rig, client, monkeypatch):
     """
-    With the cluster flag set, only the recorded measurement opens the door.
+    With the cluster flag set, only the recorded measurement beside a credential opens
+    the door.
     """
     from trixd.api.v1 import auth as auth_routes
 
@@ -905,13 +919,23 @@ def test_a_node_token_needs_a_matching_measurement_when_security_is_on(rig, clie
             """
             return True
 
+        def verify_proof(self, name, presented):
+            """
+            What this stubbed Luna makes of the measurement presented.
+            """
+            if presented == {"tpm_sha256": "abc123"}:
+                return "proven", ""
+            return "refused", "invalid TPM information"
+
     monkeypatch.setattr(auth_routes.nodes, "current", lambda: Stub())
+    account = {"username": "tester", "password": "secret"}
     assert client.post(f"{API_PREFIX}/auth/node/node001",
-                       json={"tpm_sha256": "wrong"}).status_code == 401
+                       json={"tpm_sha256": "wrong", **account}).status_code == 401
+    assert client.post(f"{API_PREFIX}/auth/node/node001", json=account).status_code == 401
     assert client.post(f"{API_PREFIX}/auth/node/node001",
-                       json={"username": "tester", "password": "secret"}).status_code == 401
+                       json={"tpm_sha256": "abc123"}).status_code == 401
     assert client.post(f"{API_PREFIX}/auth/node/node001",
-                       json={"tpm_sha256": "abc123"}).status_code == 201
+                       json={"tpm_sha256": "abc123", **account}).status_code == 201
 
 
 def test_the_service_command_comes_from_the_ini(rig, monkeypatch):

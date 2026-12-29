@@ -30,7 +30,6 @@ __email__       = "sumit.sharma@clustervision.com"
 __status__      = "Production"
 
 from datetime import datetime, timedelta, timezone
-from secrets import token_hex
 
 import jwt
 
@@ -44,11 +43,6 @@ from trixd.common.settings import current as settings
 from trixd.core.security import keys
 
 LOGGER = trixlog.get("tokens")
-
-# The audience of the challenge a node signs with its TPM key. verify() names no audience
-# and so refuses a challenge; answers() demands this one and so refuses a token.
-CHALLENGE_AUDIENCE: str = "trixd-tpm-challenge"
-CHALLENGE_SECONDS: int = 120
 
 
 class Claims:
@@ -123,38 +117,6 @@ def mint(subject: str, kind: str = TOKEN_KIND_USER, expiry: int = 3600,
     # out. That is what Luna's own tokens carry, or rather what they do not.
     headers = None if ring.shared else {"kid": ring.key_id}
     return jwt.encode(payload, signing, algorithm=ring.algorithm, headers=headers)
-
-
-def challenge(node: str) -> str:
-    """
-    Something new for one node to sign with its TPM key, signed with this daemon's own key.
-    """
-    ring = keys.current()
-    signing = ring.signing_key()
-    if signing is None:
-        raise Unauthenticated("this daemon holds nothing to sign with")
-    payload = {"aud": CHALLENGE_AUDIENCE, "node": node, "jti": token_hex(8),
-               "exp": datetime.now(timezone.utc) + timedelta(seconds=CHALLENGE_SECONDS)}
-    headers = None if ring.shared else {"kid": ring.key_id}
-    return jwt.encode(payload, signing, algorithm=ring.algorithm, headers=headers)
-
-
-def answers(presented: str, node: str) -> None:
-    """
-    Refuse whatever is not a challenge this daemon itself issued to this node and still open.
-    """
-    ring = keys.current()
-    try:
-        # This daemon's own key alone: a challenge from a trusted issuer was not asked here.
-        payload = jwt.decode(presented, ring.verifying_key(ring.key_id),
-                             algorithms=[ring.algorithm], audience=CHALLENGE_AUDIENCE,
-                             options={"require": ["exp", "aud"]})
-    except jwt.ExpiredSignatureError:
-        raise Unauthenticated("the challenge has expired") from None
-    except jwt.PyJWTError:
-        raise Unauthenticated("the challenge is not one this daemon issued") from None
-    if payload.get("node") != node:
-        raise Unauthenticated("the challenge is for another node")
 
 
 def verify(token: str) -> Claims:
