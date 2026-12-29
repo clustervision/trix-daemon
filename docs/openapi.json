@@ -1045,16 +1045,31 @@
         "type": "object"
       },
       "NodeProof": {
-        "description": "What a node presents after boot: a measurement, or a credential when there is none.",
+        "description": "What a node presents after boot: a proof of its TPM key, a measurement, or a credential.",
         "properties": {
           "password": {
             "default": "",
             "title": "Password",
             "type": "string"
           },
+          "tpm_challenge": {
+            "default": "",
+            "title": "Tpm Challenge",
+            "type": "string"
+          },
+          "tpm_pubkey": {
+            "default": "",
+            "title": "Tpm Pubkey",
+            "type": "string"
+          },
           "tpm_sha256": {
             "default": "",
             "title": "Tpm Sha256",
+            "type": "string"
+          },
+          "tpm_signature": {
+            "default": "",
+            "title": "Tpm Signature",
             "type": "string"
           },
           "username": {
@@ -3212,7 +3227,7 @@
     },
     "/api/v1/auth/node/{node}": {
       "post": {
-        "description": "How a node signs in after boot, on the terms Luna uses. When the cluster enforces security the node presents its TPM measurement, `tpm_sha256`, which must match what Luna holds for it; otherwise the daemon's own account, or one holding a role that may act for a node. Never on the node name alone, and never on being merely a known user: this token is the node's identity, and Luna honours it as such.\n\nThe token is confined to that node: it is accepted only on node routes for the node it names, such as `PATCH /api/v1/prometheus/hw-rules/{node}`.\n\n**Access:** public, no token",
+        "description": "How a node signs in after boot, on the terms Luna uses. When the cluster enforces security and Luna holds a TPM key for the node, the node proves that key: it sends it as `tpm_pubkey`, is answered a challenge, signs it in its TPM and sends `tpm_pubkey`, `tpm_challenge` and `tpm_signature`. With no key held, the node presents its TPM measurement, `tpm_sha256`, which must match what Luna holds for it. When the cluster does not enforce security: the daemon's own account, or one holding a role that may act for a node. Never on the node name alone, and never on being merely a known user: this token is the node's identity, and Luna honours it as such.\n\nThe token is confined to that node: it is accepted only on node routes for the node it names, such as `PATCH /api/v1/prometheus/hw-rules/{node}`.\n\n**Access:** public, no token",
         "operationId": "issue_node_api_v1_auth_node__node__post",
         "parameters": [
           {
@@ -3250,6 +3265,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "challenge": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub2RlIjoibm9kZTAwMSJ9.c2lnbmF0dXJl"
+                }
+              }
+            },
+            "description": "A challenge for the node to sign, valid for two minutes; no token yet"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -3271,7 +3296,7 @@
                 }
               }
             },
-            "description": "Luna does not know the node, the measurement does not match, or no valid credential was given"
+            "description": "Luna does not know the node, the TPM key is not proven, the measurement does not match, or no valid credential was given"
           },
           "422": {
             "content": {
