@@ -37,6 +37,7 @@ import urllib3
 from trixd.common import logging as trixlog
 from trixd.common.constants import TOKEN_HEADER
 from trixd.common.errors import ServiceUnavailable, Unauthenticated
+from trixd.core.security import nodes
 from trixd.plugins.luna import config as luna_config
 from trixd.plugins.luna import credentials
 
@@ -168,6 +169,42 @@ class LunaClient:
                            "daemon assumes it does; a node must present a measurement")
             return True
         return bool(held["security"])
+
+    def verify_proof(self, name: str, presented: dict) -> tuple:
+        """
+        Have Luna verify what a node presents with security on. Gives PROVEN, CHALLENGE
+        with the challenge Luna wants signed, or REFUSED with Luna's reason; anything else
+        is no verification at all. The token Luna answers a proof with stays here.
+        """
+        config = luna_config.current()
+        uri = f"tpm/{quote(str(name), safe='')}"
+        try:
+            # Without this daemon's token and without a second try: only what the node
+            # presented may count, and a refusal here is Luna's answer, not an expired token.
+            answer = self.session.post(
+                f"{config.base}/{uri}", json=presented, timeout=luna_config.TIMEOUT,
+                verify=config.verify, proxies={"no_proxy": config.host})
+        except requests.RequestException as error:
+            raise ServiceUnavailable(f"Luna is not answering: {error}") from None
+        try:
+            said = answer.json()
+        except ValueError:
+            said = None
+        if not isinstance(said, dict):
+            said = {}
+        if answer.status_code == 401:
+            reason = said.get("message")
+            if isinstance(reason, dict):
+                reason = reason.get("message")
+            return nodes.REFUSED, reason if isinstance(reason, str) else ""
+        if answer.status_code == 200 and len(said) == 1:
+            challenge, token = said.get("challenge"), said.get("token")
+            if challenge and isinstance(challenge, str):
+                return nodes.CHALLENGE, challenge
+            if token and isinstance(token, str):
+                return nodes.PROVEN, ""
+        raise ServiceUnavailable(f"Luna answered {answer.status_code} for {uri} with neither "
+                                 "a challenge, a token nor a refusal")
 
     def groups(self) -> dict:
         """

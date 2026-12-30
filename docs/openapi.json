@@ -1045,16 +1045,31 @@
         "type": "object"
       },
       "NodeProof": {
-        "description": "What a node presents after boot: a measurement, or a credential when there is none.",
+        "description": "What a node presents after boot: a credential, and a proof of its TPM key or a measurement.",
         "properties": {
           "password": {
             "default": "",
             "title": "Password",
             "type": "string"
           },
+          "tpm_challenge": {
+            "default": "",
+            "title": "Tpm Challenge",
+            "type": "string"
+          },
+          "tpm_pubkey": {
+            "default": "",
+            "title": "Tpm Pubkey",
+            "type": "string"
+          },
           "tpm_sha256": {
             "default": "",
             "title": "Tpm Sha256",
+            "type": "string"
+          },
+          "tpm_signature": {
+            "default": "",
+            "title": "Tpm Signature",
             "type": "string"
           },
           "username": {
@@ -3212,7 +3227,7 @@
     },
     "/api/v1/auth/node/{node}": {
       "post": {
-        "description": "How a node signs in after boot, on the terms Luna uses. When the cluster enforces security the node presents its TPM measurement, `tpm_sha256`, which must match what Luna holds for it; otherwise the daemon's own account, or one holding a role that may act for a node. Never on the node name alone, and never on being merely a known user: this token is the node's identity, and Luna honours it as such.\n\nThe token is confined to that node: it is accepted only on node routes for the node it names, such as `PATCH /api/v1/prometheus/hw-rules/{node}`.\n\n**Access:** public, no token",
+        "description": "How a node signs in after boot. Always with a credential: the daemon's own account, or one holding a role that may act for a node. When the cluster enforces security the node shows more beside it, in every request, and Luna verifies it. Where Luna holds a TPM key for the node, the node proves that key: it sends it as `tpm_pubkey`, is answered a challenge, signs it in its TPM and sends `tpm_pubkey`, `tpm_challenge` and `tpm_signature`. With no key held, the node presents its TPM measurement, `tpm_sha256`, which must match what Luna holds for it; a node Luna holds neither for gets no token. Never on the node name alone, and never on being merely a known user: this token is the node's identity, and Luna honours it as such.\n\nThe token is confined to that node: it is accepted only on node routes for the node it names, such as `PATCH /api/v1/prometheus/hw-rules/{node}`.\n\n**Access:** public, no token",
         "operationId": "issue_node_api_v1_auth_node__node__post",
         "parameters": [
           {
@@ -3250,6 +3265,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "challenge": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub2RlIjoibm9kZTAwMSJ9.c2lnbmF0dXJl"
+                }
+              }
+            },
+            "description": "A challenge for the node to sign; no token yet"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -3271,7 +3296,7 @@
                 }
               }
             },
-            "description": "Luna does not know the node, the measurement does not match, or no valid credential was given"
+            "description": "Luna does not know the node, no valid credential was given, or the cluster enforces security and the TPM key is not proven or the measurement does not match"
           },
           "422": {
             "content": {
@@ -3282,6 +3307,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Luna is not answering, so the node cannot be verified"
           }
         },
         "summary": "A node gets a token for itself",

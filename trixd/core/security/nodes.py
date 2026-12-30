@@ -35,8 +35,14 @@ from trixd.common.errors import ServiceUnavailable
 
 LOGGER = trixlog.get("nodes")
 
-# What answers node(name) and enforcing_security(), and which plugin offered it. None until
-# a plugin registers one.
+# What verify_proof(name, presented) answers first, beside the challenge or the reason:
+# whether what a node presented is proven, needs a challenge signed, or is refused.
+PROVEN: str = "proven"
+CHALLENGE: str = "challenge"
+REFUSED: str = "refused"
+
+# What answers node(name), enforcing_security() and verify_proof(name, presented), and
+# which plugin offered it. None until a plugin registers one.
 _source = None
 _owner: str = ""
 

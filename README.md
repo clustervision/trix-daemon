@@ -544,6 +544,7 @@ python -m pytest
 | File init | `tests/unit/test_files_init.py` | what gives the slurm files and the genders file their first managed block |
 | osimage | `tests/unit/test_osimage_checkout.py`, `test_osimage_detect.py`, `test_osimage_plugin.py`, `test_osimage_push.py`, `test_osimage_runner.py`, `test_osimage_supervisor.py` | the image build with every command stubbed: where the books come from, the source detector, the routes, what a build tells Luna, the runner and the supervisor pass |
 | fabric | `tests/unit/test_fabric.py` | the ibnetdiscover parser on the captures, one scan for many readers, Luna's names, the port counters, and a controller without InfiniBand |
+| Node TPM proof | `tests/unit/test_node_tpm_proof.py` | a node's sign-in with cluster security on and off: the credential always, and with security on the TPM key or the measurement as Luna verifies it, what Luna is shown, and every answer of Luna's that is no proof |
 | Generated files | `tests/unit/test_golden_files.py` | the whole slurm and genders files against the baseline cases, which slurmctld and libgenders accept |
 
 Each test builds its own daemon in a temporary directory, so nothing outside the

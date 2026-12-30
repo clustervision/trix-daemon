@@ -18,7 +18,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>
 
 """
-Where a caller logs in, and where a node exchanges its measurement for a token.
+Where a caller logs in, and where a node gets its token: on a credential, and on its TPM
+key or measurement where the cluster enforces security.
 """
 
 __author__      = "Sumit Sharma"
@@ -29,9 +30,8 @@ __maintainer__  = "Sumit Sharma"
 __email__       = "sumit.sharma@clustervision.com"
 __status__      = "Production"
 
-import hmac
-
 from fastapi import APIRouter, Body, Depends, Path
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -53,6 +53,14 @@ router = APIRouter(prefix=f"{API_PREFIX}/auth", tags=["auth"])
 TOKEN_EXAMPLE: dict = {"token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
                                 "eyJzdWIiOiJhbGljZSIsImtpbmQiOiJ1c2VyIn0.c2lnbmF0dXJl"}
 MEASUREMENT: str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+CHALLENGE_EXAMPLE: dict = {"challenge": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+                                        "eyJub2RlIjoibm9kZTAwMSJ9.c2lnbmF0dXJl"}
+# What a node has to show with security on: its TPM key where one is held for it, the
+# measurement otherwise. The username and the password are never part of it.
+KEY_PROOF: tuple = ("tpm_pubkey", "tpm_challenge", "tpm_signature")
+MEASUREMENT_PROOF: tuple = ("tpm_sha256",)
+# How much of the reason a refused proof came back with is logged and kept in the trail.
+REASON_SHOWN: int = 300
 
 
 class Credentials(BaseModel):
@@ -66,10 +74,13 @@ class Credentials(BaseModel):
 
 class NodeProof(BaseModel):
     """
-    What a node presents after boot: a measurement, or a credential when there is none.
+    What a node presents after boot: a credential, and a proof of its TPM key or a measurement.
     """
 
     tpm_sha256: str = ""
+    tpm_pubkey: str = ""
+    tpm_challenge: str = ""
+    tpm_signature: str = ""
     username: str = ""
     password: str = ""
 
@@ -119,56 +130,55 @@ def issue(body: Credentials = Body(openapi_examples=docs.example(
 @router.post("/node/{node}", response_model=Token, status_code=201,
              summary="A node gets a token for itself",
              description=(
-                 "How a node signs in after boot, on the terms Luna uses. When the cluster "
-                 "enforces security the node presents its TPM measurement, `tpm_sha256`, "
-                 "which must match what Luna holds for it; otherwise the daemon's own "
-                 "account, or one holding a role that may act for a node. Never on the node "
-                 "name alone, and never on being merely a known user: this token is the "
-                 "node's identity, and Luna honours it as such.\n\n"
+                 "How a node signs in after boot. Always with a credential: the daemon's own "
+                 "account, or one holding a role that may act for a node. When the cluster "
+                 "enforces security the node shows more beside it, in every request, and "
+                 "Luna verifies it. Where Luna holds a TPM key for the node, the node proves "
+                 "that key: it sends it as `tpm_pubkey`, is answered a challenge, signs it "
+                 "in its TPM and sends `tpm_pubkey`, `tpm_challenge` and `tpm_signature`. "
+                 "With no key held, the node presents its TPM measurement, `tpm_sha256`, "
+                 "which must match what Luna holds for it; a node Luna holds neither for "
+                 "gets no token. Never on the node name alone, and never on being merely a "
+                 "known user: this token is the node's identity, and Luna honours it as "
+                 "such.\n\n"
                  "The token is confined to that node: it is accepted only on node routes for "
                  "the node it names, such as `PATCH /api/v1/prometheus/hw-rules/{node}`."),
-             responses=docs.answers(TOKEN_EXAMPLE, "A token for this node alone",
-                                    status=201, errors={401: (
-                                        "Luna does not know the node, the measurement does "
-                                        "not match, or no valid credential was given")}))
+             responses={
+                 **docs.answers(CHALLENGE_EXAMPLE, "A challenge for the node to sign; no "
+                                "token yet"),
+                 **docs.answers(TOKEN_EXAMPLE, "A token for this node alone",
+                                status=201, errors={
+                                    401: ("Luna does not know the node, no valid credential "
+                                          "was given, or the cluster enforces security and "
+                                          "the TPM key is not proven or the measurement "
+                                          "does not match"),
+                                    503: ("Luna is not answering, so the node cannot be "
+                                          "verified")})})
 def issue_node(node: str = Path(description="The node, as Luna names it",
                                 openapi_examples=docs.example("node001")),
                body: NodeProof = Body(openapi_examples=docs.example({"tpm_sha256": MEASUREMENT}))
-               ) -> Token:
+               ) -> Token | JSONResponse:
     """
-    A node token, on the same terms Luna issues one: the measurement when the cluster
-    enforces security, a credential when it does not. Never on the node name alone.
+    A node token: on a credential, and when the cluster enforces security also on the
+    proof of the node's TPM key or its measurement, verified with Luna. Never on the node
+    name alone.
     """
     record = nodes.current().node(node)
     if not record:
         raise Unauthenticated(f"{node} is not a node Luna knows")
 
-    if nodes.current().enforcing_security():
-        expected = record.get("tpm_sha256") or ""
-        if not expected:
-            LOGGER.warning("node %s has no measurement and the cluster enforces one", node)
-            raise Unauthenticated(f"{node} has no measurement recorded")
-        # Compared the way the ini password beside it is: this value is the node's only
-        # authenticator on this path. Bytes, not str - compare_digest refuses a non-ASCII
-        # str, and the measurement comes off the wire.
-        if not hmac.compare_digest((body.tpm_sha256 or "").encode(), expected.encode()):
-            LOGGER.warning("node %s presented a measurement that does not match", node)
-            audit.refused(node, "auth.node", node, "the measurement does not match")
-            raise Unauthenticated("the measurement does not match")
-        audit.granted(node, "auth.node", node, "on a matching measurement")
-        return _node_token(node)
-
-    # Luna answers this on a username and password when security is off. The token it
-    # mints is one Luna accepts too, so the node name alone can never be enough.
+    # A credential first, whether the cluster enforces security or not: what a node proves
+    # below comes beside it, never in its place. The token minted here is one Luna accepts
+    # too, so the node name alone can never be enough.
     handle = database.session()
     try:
         who = principals.authenticate(handle, body.username, body.password)
     finally:
         handle.close()
     if who is None:
-        LOGGER.warning("node token for %s refused: no measurement and no credential", node)
-        audit.refused(body.username, "auth.node", node, "no measurement, no credential")
-        raise Unauthenticated("a measurement or a valid credential is required")
+        LOGGER.warning("node token for %s refused: no valid credential", node)
+        audit.refused(body.username, "auth.node", node, "no valid credential")
+        raise Unauthenticated("a valid credential is required")
     # Being known is not enough. This mints a node's identity, and Luna honours it as that
     # node's own, so any account the chain resolves - a person with a shell on the
     # controller - could become any node on both daemons. The daemon's own account passes
@@ -183,8 +193,34 @@ def issue_node(node: str = Path(description="The node, as Luna names it",
         audit.refused(who.name, "auth.node", node, f"holds {held}, needs {needs}")
         # The same answer as no credential at all: which of the two it was belongs in the
         # trail, not in a reply that would say whether the password was right.
-        raise Unauthenticated("a measurement or a valid credential is required")
-    audit.granted(who.name, "auth.node", node, "on a credential")
+        raise Unauthenticated("a valid credential is required")
+
+    how = "on a credential"
+    if nodes.current().enforcing_security():
+        if record.get("tpm_pubkey"):
+            shows, unproven = KEY_PROOF, f"{node} has not proven its TPM key"
+        elif record.get("tpm_sha256"):
+            shows, unproven = MEASUREMENT_PROOF, "the measurement does not match"
+        else:
+            unproven = f"{node} has no TPM key or measurement recorded"
+            LOGGER.warning("node token for %s refused: %s", node, unproven)
+            audit.refused(who.name, "auth.node", node, unproven)
+            raise Unauthenticated(unproven)
+        presented = {field: getattr(body, field) for field in shows if getattr(body, field)}
+        outcome, said = nodes.current().verify_proof(node, presented)
+        if outcome == nodes.CHALLENGE and shows is KEY_PROOF:
+            return JSONResponse({"challenge": said})
+        if outcome != nodes.PROVEN:
+            # Only a proof found good opens the door; why it was not is for the trail,
+            # escaped and cut, because it came from outside.
+            why = f"{unproven}: {said[:REASON_SHOWN]!r}"
+            LOGGER.warning("node token for %s refused: %s", node, why)
+            audit.refused(who.name, "auth.node", node, why)
+            raise Unauthenticated(unproven)
+        how += (" and a proof of its TPM key" if shows is KEY_PROOF
+                else " and a matching measurement")
+
+    audit.granted(who.name, "auth.node", node, how)
     return _node_token(node)
 
 
