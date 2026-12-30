@@ -328,7 +328,7 @@ endpoints:
       health check, and `disabled`, whether it fires at all. A manager changes them with
       `PATCH /api/v1/prometheus/hw-rules`.
     params:
-      node: {description: "The node, by its short name or full hostname", example: node001}
+      node: {description: "The node, by the name Luna holds; a name without a dot also by its full hostname", example: node001}
     response:
       description: The node's rule file
       example:
@@ -385,7 +385,7 @@ endpoints:
       `POST /api/v1/prometheus/hw-rules/<node>/actions/repair` when it is still there and
       its file is wrong.
     params:
-      node: {description: "The node, by its short name or full hostname", example: node001}
+      node: {description: "The node, by the name Luna holds; a name without a dot also by its full hostname", example: node001}
     response:
       description: What was retired
       example: {node: node001, retired: ["trix.hw.node001.cluster.rules"]}
@@ -405,7 +405,7 @@ endpoints:
       A node Luna does not know is skipped and said so, rather than refused. For a node
       that has been renamed use `actions/rename`, which also needs the previous name.
     params:
-      node: {description: "The node, by its short name or full hostname", example: node001}
+      node: {description: "The node, by the name Luna holds; a name without a dot also by its full hostname", example: node001}
     response:
       description: What was moved and what was rewritten
       example: {node: node001, hostname: node001.cluster, moved: [], rewritten: ["trix.hw.node001.cluster.rules"]}

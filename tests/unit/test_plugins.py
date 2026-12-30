@@ -4708,6 +4708,419 @@ def test_no_hardware_rules_route_touches_a_node_that_merely_shares_a_short_name(
                         "these touched or served the other node's:\n  " + "\n  ".join(damage))
 
 
+DOTTED_NODE = "node001.b"
+DOTTED_NODE_HOST = "node001.b.cluster"
+# What only the file planted for node001 carries: the stand-in Prometheus answers another.
+SHORT_NODE_SERIAL = "S-memory"
+
+
+def _as_node(name: str):
+    """
+    The caller a node's own token makes, through the real gate on that node's own path.
+    """
+    from trixd.common.constants import ROLE_NONE, TOKEN_KIND_NODE
+    from trixd.core.security import gate, tokens
+
+    token = tokens.mint(name, kind=TOKEN_KIND_NODE, node=name)
+    return gate.admit(token, ROLE_NONE, TOKEN_KIND_NODE, "PATCH",
+                      f"prometheus/hw-rules/{name}", {"node": name})
+
+
+# How each one is asked about node001.b, a node of its own beside node001. The import is the
+# node's own call, so it goes with that node's token; both of its branches are asked, and
+# with a label to set, because an import that changes nothing writes nothing either way.
+ASK_AS_THE_DOTTED_NODE = {
+    "get_hw_rules": [lambda api: api.get_hw_rules(DOTTED_NODE)],
+    "list_hw_rules": [lambda api: api.list_hw_rules(
+        __import__("types").SimpleNamespace(query_params={"nodes": DOTTED_NODE}))],
+    "import_hw_rules": [
+        lambda api: api.import_hw_rules(DOTTED_NODE, {"disabled": True},
+                                        caller=_as_node(DOTTED_NODE)),
+        lambda api: api.import_hw_rules(DOTTED_NODE, {"force": True, "disabled": True},
+                                        caller=_as_node(DOTTED_NODE))],
+    "set_hw_rules": [
+        lambda api: api.set_hw_rules({"nodes": [{"node": DOTTED_NODE, "disabled": True}]}),
+        lambda api: api.set_hw_rules({"nodes": [{"node": DOTTED_NODE, "force": True}]})],
+    "repair_hw_rules": [lambda api: api.repair_hw_rules(DOTTED_NODE)],
+    "rename_hw_rules": [lambda api: api.rename_hw_rules(DOTTED_NODE, {"was": DOTTED_NODE})],
+    "remove_hw_rules": [lambda api: api.remove_hw_rules(DOTTED_NODE)],
+    "node_updated": [lambda api: api.node_updated(DOTTED_NODE, group="gpu")],
+    "node_deleted": [lambda api: api.node_deleted(DOTTED_NODE)],
+}
+
+# What reaches the files with a name that is Luna's own, after Luna has dropped node001.b:
+# the hooks, which carry the name Luna held, and the import, which goes by its token.
+ASK_AFTER_THE_DOTTED_NODE_WENT = {
+    "import_hw_rules": lambda api: api.import_hw_rules(
+        DOTTED_NODE, {"disabled": True}, caller=_as_node(DOTTED_NODE)),
+    "node_updated": lambda api: api.node_updated(DOTTED_NODE, newnodename="node002"),
+    "node_deleted": lambda api: api.node_deleted(DOTTED_NODE),
+}
+
+
+def _touched_the_short_node(backend, before: dict, planted: str, answer: str) -> list:
+    """
+    How a call reached node001's rule file: its bytes, its place on disk, or the answer.
+    """
+    after = _rule_file_digests(backend)
+    found = []
+    if after.get(planted) != before[planted]:
+        found.append(f"rewrote or retired {planted}")
+    # A write that finds the wrong file and changes nothing moves no byte: the host it
+    # reports back, or the document it serves, is the only trace.
+    if SHORT_NODE_SERIAL in answer or "'hostname': 'node001.cluster'" in answer:
+        found.append(f"answered for node001: {answer[:120]}")
+    return found
+
+
+def test_the_gate_refuses_a_dotted_node_s_token_on_the_node_sharing_its_short_name(rig):
+    """
+    The premise of the tests below: node001.b's token is its own on its own path only, so
+    whatever reaches node001's file with it got there past the gate, in the handler.
+    """
+    from trixd.common.constants import ROLE_NONE, TOKEN_KIND_NODE
+    from trixd.common.errors import Forbidden
+    from trixd.core.security import gate, tokens
+
+    assert _as_node(DOTTED_NODE).claims.node == DOTTED_NODE
+    token = tokens.mint(DOTTED_NODE, kind=TOKEN_KIND_NODE, node=DOTTED_NODE)
+    with pytest.raises(Forbidden):
+        gate.admit(token, ROLE_NONE, TOKEN_KIND_NODE, "PATCH",
+                   "prometheus/hw-rules/node001", {"node": "node001"})
+
+
+@pytest.mark.parametrize("held_as", ["node001.cluster", "node001"])
+def test_no_hardware_rules_route_takes_a_dotted_node_for_the_one_sharing_its_short_name(
+        rig, tmp_path, monkeypatch, held_as):
+    """
+    node001.b is a node of its own: asked about by its whole name, no route reads, rewrites
+    or retires the file of node001.
+
+    Looked up by the part before the first dot, node001.b resolved to node001, so its own
+    token switched off node001's alerts. Enumerated from the manifest, and with node001's
+    file under its hostname and under its bare name, which is what an older file carries.
+    """
+    from trixd.common.errors import TrixdError
+
+    declared = _hw_rules_entry_points()
+    covered = set(ASK_AS_THE_DOTTED_NODE) | NOT_ASKED_BY_NAME
+    assert declared <= covered, (
+        f"the manifest declares {sorted(declared - covered)} as a way into the hardware "
+        f"rules, and this test does not ask it as a dotted node: add it to "
+        f"ASK_AS_THE_DOTTED_NODE, or to NOT_ASKED_BY_NAME with the reason")
+
+    planted = f"trix.hw.{held_as}.rules"
+    damage = []
+    for handler, calls in sorted(ASK_AS_THE_DOTTED_NODE.items()):
+        for index, call in enumerate(calls):
+            directory = tmp_path / f"{handler}-{index}"
+            directory.mkdir()
+            backend, _ = _hw_backend(directory, monkeypatch, nodes={
+                DOTTED_NODE: {"hostname": DOTTED_NODE_HOST, "group": "gpu"}})
+            _hw_file(directory, held_as, "compute")
+            before = _rule_file_digests(backend)
+
+            try:
+                answer = repr(call(backend))
+            except TrixdError as refusal:
+                answer = repr(refusal)
+
+            damage += [f"{handler}[{index}] {what}" for what in
+                       _touched_the_short_node(backend, before, planted, answer)]
+
+    assert not damage, (f"asked about {DOTTED_NODE}, which Luna holds beside node001, these "
+                        f"touched or served node001's:\n  " + "\n  ".join(damage))
+
+
+@pytest.mark.parametrize("luna_answers", [True, False])
+def test_a_dotted_node_luna_dropped_is_not_taken_for_the_one_sharing_its_short_name(
+        rig, tmp_path, monkeypatch, luna_answers):
+    """
+    A hook carries the name Luna held and a node token the name it was minted for, so
+    neither is a short name with a domain: once node001.b is gone they find nothing of
+    node001's, with Luna answering and with the file names as the only thing to go by.
+    """
+    from trixd.common.errors import ServiceUnavailable, TrixdError
+    from trixd.plugins.prometheus import backend as prometheus
+
+    damage = []
+    for handler, call in sorted(ASK_AFTER_THE_DOTTED_NODE_WENT.items()):
+        directory = tmp_path / handler
+        directory.mkdir()
+        backend, _ = _hw_backend(directory, monkeypatch, nodes={
+            "node002": {"hostname": "node002.cluster", "group": "gpu"}})
+        if not luna_answers:
+            class Away:
+                """
+                Luna, not answering.
+                """
+
+                def node(self, name):
+                    """
+                    No answer for any node.
+                    """
+                    raise ServiceUnavailable("Luna is not answering")
+
+            monkeypatch.setattr(prometheus, "luna", lambda: Away())
+        _hw_file(directory, "node001.cluster", "compute")
+        before = _rule_file_digests(backend)
+
+        try:
+            answer = repr(call(backend))
+        except TrixdError as refusal:
+            answer = repr(refusal)
+
+        damage += [f"{handler} {what}" for what in _touched_the_short_node(
+            backend, before, "trix.hw.node001.cluster.rules", answer)]
+
+    assert not damage, (f"{DOTTED_NODE} is gone from Luna, and what still carried its name "
+                        f"touched or served node001's:\n  " + "\n  ".join(damage))
+
+
+def test_a_rename_to_a_dotted_name_takes_no_retired_file_of_the_one_sharing_its_short_name(
+        rig, tmp_path, monkeypatch):
+    """
+    A rename looks among the files the reconcile retired for its own. node001's, retired
+    because Luna dropped it, is not that of a node now called node001.b.
+    """
+    backend, _ = _hw_backend(tmp_path, monkeypatch, nodes={
+        DOTTED_NODE: {"hostname": DOTTED_NODE_HOST, "group": "gpu"}})
+    retired = _hw_file(tmp_path, "node001.cluster", "compute")
+    backend._retire(str(retired))
+    backend.reconciled_away.add(retired.name)
+
+    backend.node_updated("node005", newnodename=DOTTED_NODE)
+
+    live = [path.name for path in tmp_path.glob("trix.hw.*.rules")]
+    assert live == [], f"node001's retired rules came back as node001.b's: {live}"
+    assert backend.reconciled_away == {retired.name}
+
+
+def _counting_luna(monkeypatch) -> list:
+    """
+    Every name Luna is asked for from here on, in order.
+    """
+    from trixd.plugins.prometheus import backend as prometheus
+
+    answering, asked = prometheus.luna(), []
+
+    class Counted:
+        """
+        Luna, noting every name it is asked for.
+        """
+
+        def node(self, name):
+            """
+            The record, and the name noted.
+            """
+            asked.append(name)
+            return answering.node(name)
+
+    monkeypatch.setattr(prometheus, "luna", lambda: Counted())
+    return asked
+
+
+def test_a_node_is_asked_for_by_its_whole_name_first_and_by_its_short_name_only_then(
+        rig, tmp_path, monkeypatch):
+    """
+    What the whole-name lookup must leave as it was: a name without a dot costs Luna one
+    call, on the route every node takes at boot, and a node addressed by its hostname is
+    still that node. A domain that is not its hostname's names no node.
+    """
+    backend, _ = _hw_backend(tmp_path, monkeypatch, nodes={
+        "node003": {"hostname": "node003.cluster", "group": "gpu"},
+        DOTTED_NODE: {"hostname": DOTTED_NODE_HOST, "group": "gpu"}})
+    own = _hw_file(tmp_path, "node003.cluster", "gpu")
+    older = _hw_file(tmp_path, "node003", "gpu")
+    asked = _counting_luna(monkeypatch)
+
+    assert backend._hw_paths("node003") == [str(own), str(older)]
+    assert asked == ["node003"], f"a name without a dot cost Luna {asked}"
+    assert backend._hw_paths("node003.cluster") == [str(own), str(older)], \
+        "a node addressed by its hostname no longer finds its files"
+    assert backend._host_of("node003.cluster") == "node003.cluster"
+    assert backend._hw_paths("node003.other") == []
+    assert backend._host_of("node003.other") == "node003.other"
+    del asked[:]
+    assert backend._hw_paths(DOTTED_NODE) == []
+    assert asked == [DOTTED_NODE], f"a dotted node Luna holds cost Luna {asked}"
+    del asked[:]
+    assert backend._hw_paths("node009") == []
+    assert asked == ["node009"], f"a name without a dot that Luna lacks cost Luna {asked}"
+
+
+DOTTED_NODE_FILE = f"trix.hw.{DOTTED_NODE_HOST}.rules"
+
+# What finds files by their names for node001, which Luna no longer holds, while it does
+# hold node001.b. The last one looks among the files the reconcile retired.
+BY_FILE_NAME_FOR_THE_SHORT_NODE = {
+    "get": (False, lambda api: api.get_hw_rules("node001")),
+    "remove": (False, lambda api: api.remove_hw_rules("node001")),
+    "delete hook": (False, lambda api: api.node_deleted("node001")),
+    "delete hook, delivered twice": (False, lambda api: [api.node_deleted("node001"),
+                                                         api.node_deleted("node001")]),
+    "rename hook": (False, lambda api: api.node_updated("node001", newnodename="node009")),
+    "rename hook, from a retired file": (
+        True, lambda api: api.node_updated("node001", newnodename="node009")),
+}
+
+
+@pytest.mark.parametrize("asked", sorted(BY_FILE_NAME_FOR_THE_SHORT_NODE))
+def test_a_file_found_by_its_name_is_not_taken_from_a_longer_named_node_luna_holds(
+        rig, tmp_path, monkeypatch, asked):
+    """
+    node001 is gone and left no file. trix.hw.node001.b.cluster.rules starts with its name
+    and is node001.b's, which Luna holds: not served, retired or carried to a new name.
+    """
+    from trixd.common.errors import TrixdError
+
+    retired_first, call = BY_FILE_NAME_FOR_THE_SHORT_NODE[asked]
+    backend, _ = _hw_backend(tmp_path, monkeypatch, nodes={
+        "node001": None, DOTTED_NODE: {"hostname": DOTTED_NODE_HOST, "group": "gpu"},
+        "node009": {"hostname": "node009.cluster", "group": "compute"}})
+    theirs = _hw_file(tmp_path, DOTTED_NODE_HOST, "gpu")
+    if retired_first:
+        backend._retire(str(theirs))
+        backend.reconciled_away.add(theirs.name)
+    before = _live_rule_files(tmp_path)
+
+    try:
+        answer = repr(call(backend))
+    except TrixdError as refusal:
+        answer = repr(refusal)
+
+    assert _live_rule_files(tmp_path).keys() == before.keys(), (
+        f"asked about node001, which has no file, {DOTTED_NODE}'s was taken: {answer}")
+    assert _live_rule_files(tmp_path) == before, answer
+    assert SHORT_NODE_SERIAL not in answer, f"{DOTTED_NODE}'s rules were served: {answer[:120]}"
+
+
+def test_a_deleted_node_s_own_file_is_retired_beside_a_longer_named_node_s(
+        rig, tmp_path, monkeypatch):
+    """
+    The same search still finds what is node001's own, and no longer gives up because
+    node001.b's file starts with the same name.
+    """
+    backend, _ = _hw_backend(tmp_path, monkeypatch, nodes={
+        "node001": None, DOTTED_NODE: {"hostname": DOTTED_NODE_HOST, "group": "gpu"}})
+    _hw_file(tmp_path, "node001.cluster", "compute")
+    _hw_file(tmp_path, DOTTED_NODE_HOST, "gpu")
+
+    answer = backend.node_deleted("node001")
+
+    assert sorted(_live_rule_files(tmp_path)) == [DOTTED_NODE_FILE], answer
+
+
+def _hand_over(handler, variables: dict, body, caller=None):
+    """
+    A handler called as the binder calls it. Without a caller it is what the other
+    controller does with a replicated call: the path variables and the body, nothing else.
+    """
+    from trixd.core.plugins import binder
+
+    return binder._call(handler, {**variables, "body": body, "caller": caller})
+
+
+def _live_rule_files(directory) -> dict:
+    """
+    The rule files Prometheus loads from one controller's directory, by name.
+    """
+    return {path.name: path.read_text(encoding="utf-8")
+            for path in directory.glob("trix.hw.*.rules")}
+
+
+@pytest.mark.parametrize("entry", [{"disabled": True}, {"force": True}])
+def test_a_batch_import_delivered_after_its_dotted_node_left_luna_touches_no_other_node(
+        rig, tmp_path, monkeypatch, entry):
+    """
+    A replicated call can arrive long after it was made. node001.b has left Luna by then,
+    and the batch written for it is declined, not applied to node001.
+    """
+    backend, _ = _hw_backend(tmp_path, monkeypatch)
+    _hw_file(tmp_path, "node001.cluster", "compute")
+    before = _live_rule_files(tmp_path)
+
+    answer = _hand_over(backend.set_hw_rules, {}, {"nodes": [{"node": DOTTED_NODE, **entry}]})
+
+    assert _live_rule_files(tmp_path) == before, (
+        f"a batch for {DOTTED_NODE}, which Luna no longer holds, changed the rule files: "
+        f"{answer}")
+    assert [item["ok"] for item in answer["nodes"]] == [False], answer
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_token_on_a_path_naming_another_node_writes_on_neither_controller(
+        rig, tmp_path, monkeypatch, held):
+    """
+    The gate takes node001's token on the path node001.b. This controller goes by the token
+    and the other one is handed the path alone, so taken here it is node001's file on one
+    and node001.b's on the other. Refused before anything is written, whether Luna holds
+    a node001.b or not.
+    """
+    from trixd.common.constants import ROLE_NONE, TOKEN_KIND_NODE
+    from trixd.common.errors import Forbidden
+    from trixd.core.security import gate, tokens
+    from trixd.plugins.prometheus import backend as prometheus
+
+    here, there = tmp_path / "here", tmp_path / "there"
+    for directory in (here, there):
+        directory.mkdir()
+        _hw_file(directory, "node001.cluster", "compute")
+    origin, _ = _hw_backend(here, monkeypatch, nodes={
+        DOTTED_NODE: {"hostname": DOTTED_NODE_HOST, "group": "gpu"}} if held else None)
+    peer = prometheus.Backend()
+    peer._rules_dir = lambda: str(there)
+    before = _live_rule_files(here)
+    caller = gate.admit(tokens.mint("node001", kind=TOKEN_KIND_NODE, node="node001"),
+                        ROLE_NONE, TOKEN_KIND_NODE, "PATCH",
+                        f"prometheus/hw-rules/{DOTTED_NODE}", {"node": DOTTED_NODE})
+
+    refused = False
+    try:
+        _hand_over(origin.import_hw_rules, {"node": DOTTED_NODE}, {"disabled": True}, caller)
+        _hand_over(peer.import_hw_rules, {"node": DOTTED_NODE}, {"disabled": True})
+    except Forbidden:
+        refused = True
+
+    assert _live_rule_files(here) == _live_rule_files(there), (
+        f"the two controllers hold different rules after one call: "
+        f"{sorted(_live_rule_files(here))} here, {sorted(_live_rule_files(there))} there")
+    assert _live_rule_files(here) == before, "node001's token changed rules on node001.b's path"
+    assert refused
+
+
+def test_a_token_on_its_node_s_hostname_is_taken_alike_on_both_controllers(
+        rig, tmp_path, monkeypatch, caplog):
+    """
+    A name without a dot is also the node's on a path spelling its hostname, here and where
+    the call is replicated to. The node's own name, which is what a node sends at boot,
+    costs Luna the one call it always did.
+    """
+    from trixd.common.constants import ROLE_NONE, TOKEN_KIND_NODE
+    from trixd.core.security import gate, tokens
+
+    backend, _ = _hw_backend(tmp_path, monkeypatch)
+    _hw_file(tmp_path, "node001.cluster", "compute")
+    asked = _counting_luna(monkeypatch)
+
+    _hand_over(backend.import_hw_rules, {"node": "node001"}, {}, _as_node("node001"))
+    assert asked == ["node001"], f"a node's import under its own name cost Luna {asked}"
+
+    caller = gate.admit(tokens.mint("node001", kind=TOKEN_KIND_NODE, node="node001"),
+                        ROLE_NONE, TOKEN_KIND_NODE, "PATCH",
+                        "prometheus/hw-rules/node001.cluster", {"node": "node001.cluster"})
+    for body, sent_by in (({"disabled": True}, caller), ({"nhc": False}, None)):
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            answer = _hand_over(backend.import_hw_rules, {"node": "node001.cluster"}, body,
+                                sent_by)
+        assert answer == {"hostname": "node001.cluster", "rules": 2, "changed": True}, answer
+        # What a token writes is said under the node it names, not under the path's spelling.
+        named = "node001" if sent_by else "node001.cluster"
+        assert f"hardware rules written for {named} at" in caplog.text, caplog.text
+    assert sorted(_live_rule_files(tmp_path)) == ["trix.hw.node001.cluster.rules"]
+
+
 def test_listing_the_hardware_rules_answers_for_the_whole_estate_by_default(
         rig, tmp_path, monkeypatch):
     """
@@ -5384,17 +5797,16 @@ def test_a_batch_refused_part_way_through_writes_nothing(rig, tmp_path, monkeypa
 
 def test_a_token_outliving_its_node_writes_the_file_its_own_name(rig, tmp_path, monkeypatch):
     """
-    The rule file is named for the node the token was minted for, not for the spelling in
-    the path.
+    The rule file is named for the node the token was minted for, never for the spelling
+    in the path.
 
-    The gate binds a node token to its path by short name, so everything past the first dot
-    is the caller's own. Where Luna no longer holds the node there is nothing to resolve the
-    name against, and the spelling that was sent became the name of a rule file - a hostname
-    another node answers to, which then keeps that file as its own from its next boot on.
+    The gate takes a name without a dot on a path with a domain after it. Where Luna no
+    longer holds the node there is nothing that makes that spelling the node's own, and
+    written as sent it became a rule file under a name another node answers to. Such a
+    path is refused; the node's own name still writes its own file.
     """
-    import inspect
-
     from trixd.common.constants import ROLE_NONE, TOKEN_KIND_NODE
+    from trixd.common.errors import Forbidden
     from trixd.core.security import gate, tokens
 
     backend, _ = _hw_backend(tmp_path, monkeypatch)
@@ -5404,16 +5816,22 @@ def test_a_token_outliving_its_node_writes_the_file_its_own_name(rig, tmp_path, 
     caller = gate.admit(token, ROLE_NONE, TOKEN_KIND_NODE, "PATCH",
                         "prometheus/hw-rules/ghost001.b", {"node": "ghost001.b"})
 
-    # Handed its arguments the way the binder hands them: only the ones it declares.
-    supplied = {"node": "ghost001.b", "body": {}, "caller": caller}
-    accepted = inspect.signature(backend.import_hw_rules).parameters
-    answer = backend.import_hw_rules(**{key: value for key, value in supplied.items()
-                                        if key in accepted})
+    refused = False
+    try:
+        _hand_over(backend.import_hw_rules, {"node": "ghost001.b"}, {}, caller)
+    except Forbidden:
+        refused = True
 
     written = sorted(path.name for path in tmp_path.glob("trix.hw.*.rules"))
-    assert written == ["trix.hw.ghost001.rules"], (
-        f"the file is named for what the path spelled rather than for the node the token "
-        f"names, so another node's rules are this call's to write: {written}")
+    assert written == [], (
+        f"a file was written for what the path spelled, so another node's rules are this "
+        f"call's to write: {written}")
+    assert refused, "a path that is not the token's node was taken"
+
+    answer = _hand_over(backend.import_hw_rules, {"node": "ghost001"}, {}, _as_node("ghost001"))
+
+    written = sorted(path.name for path in tmp_path.glob("trix.hw.*.rules"))
+    assert written == ["trix.hw.ghost001.rules"], written
     assert answer.get("hostname") == "ghost001", answer
 
 
