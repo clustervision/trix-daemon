@@ -45,8 +45,8 @@ import urllib3
 import yaml
 
 from trixd.common import logging as trixlog
-from trixd.common.errors import (BackendFailure, BadRequest, NotFound, ServiceUnavailable,
-                                 TrixdError)
+from trixd.common.errors import (BackendFailure, BadRequest, Forbidden, NotFound,
+                                 ServiceUnavailable, TrixdError)
 from trixd.core.render.engine import current as renders
 from trixd.core.replication import peering
 from trixd.core.replication.applied import KEPT
@@ -622,7 +622,13 @@ class Backend:
         # Luna is not asked whether it still holds the node: a boot storm is the likely event and
         # would pay for every call made here, while a node Luna has dropped is rare and its file
         # is retired by the hourly reconcile anyway.
-        node = getattr(getattr(caller, "claims", None), "node", "") or node
+        own = getattr(getattr(caller, "claims", None), "node", "")
+        # The other controller is handed the path alone, so a spelling that is not this
+        # node's would be written there as another node's. Only a path spelled otherwise
+        # costs the lookup.
+        if own and node != own and _luna_node(node)[0] != own:
+            raise Forbidden(f"{node} is not the node this token is for")
+        node = own or node
         written = self._write_hw_rules(node, body or {})
         # A node that rebooted unchanged costs no write and no reload: a boot storm of
         # thousands of nodes reloads Prometheus only for the ones that changed.
@@ -646,7 +652,7 @@ class Backend:
                 raise BadRequest(f"{node or 'an entry'} does not name a node")
         results = []
         for entry, node in entries:
-            if luna().node(node.split(".")[0]) is None:
+            if _luna_node(node)[1] is None:
                 results.append({"node": node, "ok": False, "message": "not a node Luna knows"})
                 continue
             try:
@@ -910,7 +916,7 @@ class Backend:
         Make the files that name a node carry the host and group Luna holds for it now;
         was is the name they were written under, when the node has just been renamed.
         """
-        record = luna().node(node.split(".")[0])
+        record = _luna_node(node)[1]
         if record is None:
             LOGGER.info("hardware rules for %s%s: skipped (not in Luna), Luna does not hold %s now",
                         node, f" (renamed from {was})" if was else "", node)
@@ -931,7 +937,8 @@ class Backend:
             # Luna can hold either name again before the hook for it runs, and a reconcile in
             # between retires the file under it. Only one the reconcile took.
             names = [name for name in self.reconciled_away
-                     if _names_node(_hw_host(name), was) or _names_node(_hw_host(name), host)]
+                     if _names_node(_hw_host(name), host) or _names_node(_hw_host(name), was)
+                     and not _of_a_longer_name(_hw_host(name), was)]
             if len(names) == 1:
                 self.reconciled_away.discard(names[0])
                 backup = os.path.join(self._rules_dir(), "backup")
@@ -1031,16 +1038,15 @@ class Backend:
         """
         The hostname Prometheus labels this node with: Luna's, as the targets render uses it.
         """
-        record = luna().node(node.split(".")[0]) or {}
-        return record.get("hostname") or node
+        return (_luna_node(node)[1] or {}).get("hostname") or node
 
     def _hw_paths(self, node: str) -> list:
         """
         The rule files that name this node: the names Luna holds for it, or failing Luna,
         what the filenames say.
 
-        A node is unique in Luna, so its name and its hostname address its files directly
-        and the domain does not matter. A filename cannot say that much: a node whose name
+        A node is unique in Luna, so its name and its hostname address its files directly.
+        A filename cannot say that much: a node whose name
         and hostname differ in their short form answers to neither by file, so its rules
         were a 404 while they sat on disk, its retire found nothing and left a node that
         was gone still alerting, and the import it asks for itself after boot regenerated,
@@ -1055,23 +1061,25 @@ class Backend:
         node" rather than another node's, and whoever reads the log sees which two files.
         """
         directory = self._rules_dir()
+        answering = True
         try:
-            record = luna().node(node.split(".")[0])
+            held, record = _luna_node(node)
         except ServiceUnavailable as error:
             # A retire and the delete hook have to find the files with Luna unreachable, and
             # that is the same answer as for a node Luna no longer holds. Said, not swallowed.
             LOGGER.warning("Luna could not say which files are %s's (%s), so they are taken "
                            "from the file names instead", node, error.message)
-            record = None
+            record, answering = None, False
         if record is not None:
             # The hostname first: that is the name a file is written under, and the node's
             # own name is what a file written before a rename still carries.
             return [path for path in (os.path.join(directory, HW_RULES.format(host=name))
-                                      for name in _file_hosts(node, record))
+                                      for name in _file_hosts(held, record))
                     if os.path.isfile(path)]
         pattern = os.path.join(directory, HW_RULES.format(host="*"))
         found = sorted(path for path in glob.glob(pattern)
-                       if _names_node(_hw_host(path), node))
+                       if _names_node(_hw_host(path), node)
+                       and not (answering and _of_a_longer_name(_hw_host(path), node)))
         if len(found) > 1:
             LOGGER.error("%s could be any of %s, which share its short name, so none of "
                          "them is taken for it: name the node as its file does", node,
@@ -1816,11 +1824,28 @@ def _hw_host(path: str) -> str:
     return ""
 
 
+def _luna_node(node: str) -> tuple:
+    """
+    The node Luna holds for this name, as the name it has there and its record, or None.
+
+    By the whole name first: a node's name may hold dots, and node001.b taken for node001
+    hands one node's rules to another. The name before the first dot counts only where
+    the name asked is that node's hostname.
+    """
+    record = luna().node(node)
+    short = node.split(".")[0]
+    if record is not None or short == node:
+        return node, record
+    record = luna().node(short) or {}
+    return (short, record) if record.get("hostname") == node else (node, None)
+
+
 def _file_hosts(node: str, record: dict) -> list:
     """
-    The hosts a node's rule files may be named for, as Luna holds the node.
+    The hosts a node's rule files may be named for, as Luna holds the node: its hostname,
+    and its own name there, whole.
     """
-    return list(dict.fromkeys([record.get("hostname") or node, node.split(".")[0]]))
+    return list(dict.fromkeys([record.get("hostname") or node, node]))
 
 
 def _by_host(nodes: dict) -> tuple:
@@ -1847,9 +1872,22 @@ def _by_host(nodes: dict) -> tuple:
 
 def _names_node(host: str, node: str) -> bool:
     """
-    Whether a file's host is this node, by full hostname or by short name, never by prefix.
+    Whether a file's host is this node: its name as it stands or with a domain after it,
+    never by prefix and never by the part before a dot in the name.
     """
-    return bool(host) and (host == node or host.split(".")[0] == node.split(".")[0])
+    return host == node or host.startswith(node + ".")
+
+
+def _of_a_longer_name(host: str, node: str) -> bool:
+    """
+    Whether a file that starts with this node's name is that of a node Luna holds under
+    a longer one: node001.b.cluster is node001.b's. Asked per name the host could spell,
+    so a node's own file costs a call for each label of its domain.
+    """
+    labels = host[len(node):].split(".")[1:]
+    names = (".".join([node] + labels[:count + 1]) for count in range(len(labels)))
+    held = ((name, luna().node(name)) for name in names)
+    return any(record is not None and host in _file_hosts(name, record) for name, record in held)
 
 
 def _relabel(expr: str, values: dict) -> str:

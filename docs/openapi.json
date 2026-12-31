@@ -7644,7 +7644,7 @@
         "operationId": "prometheus_remove_hw_rules_delete_api_v1_prometheus_hw_rules__node__delete",
         "parameters": [
           {
-            "description": "The node, by its short name or full hostname",
+            "description": "The node, by the name Luna holds; a name without a dot also by its full hostname",
             "examples": {
               "example": {
                 "value": "node001"
@@ -7654,7 +7654,7 @@
             "name": "node",
             "required": true,
             "schema": {
-              "description": "The node, by its short name or full hostname",
+              "description": "The node, by the name Luna holds; a name without a dot also by its full hostname",
               "title": "Node",
               "type": "string"
             }
@@ -7732,7 +7732,7 @@
         "operationId": "prometheus_get_hw_rules_get_api_v1_prometheus_hw_rules__node__get",
         "parameters": [
           {
-            "description": "The node, by its short name or full hostname",
+            "description": "The node, by the name Luna holds; a name without a dot also by its full hostname",
             "examples": {
               "example": {
                 "value": "node001"
@@ -7742,7 +7742,7 @@
             "name": "node",
             "required": true,
             "schema": {
-              "description": "The node, by its short name or full hostname",
+              "description": "The node, by the name Luna holds; a name without a dot also by its full hostname",
               "title": "Node",
               "type": "string"
             }
@@ -8084,7 +8084,7 @@
         "operationId": "prometheus_repair_hw_rules_post_api_v1_prometheus_hw_rules__node__actions_repair_post",
         "parameters": [
           {
-            "description": "The node, by its short name or full hostname",
+            "description": "The node, by the name Luna holds; a name without a dot also by its full hostname",
             "examples": {
               "example": {
                 "value": "node001"
@@ -8094,7 +8094,7 @@
             "name": "node",
             "required": true,
             "schema": {
-              "description": "The node, by its short name or full hostname",
+              "description": "The node, by the name Luna holds; a name without a dot also by its full hostname",
               "title": "Node",
               "type": "string"
             }
