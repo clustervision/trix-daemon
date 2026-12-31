@@ -5090,7 +5090,7 @@ def test_a_token_on_a_path_naming_another_node_writes_on_neither_controller(
 
 
 def test_a_token_on_its_node_s_hostname_is_taken_alike_on_both_controllers(
-        rig, tmp_path, monkeypatch, caplog):
+        rig, tmp_path, monkeypatch):
     """
     A name without a dot is also the node's on a path spelling its hostname, here and where
     the call is replicated to. The node's own name, which is what a node sends at boot,
@@ -5098,10 +5098,14 @@ def test_a_token_on_its_node_s_hostname_is_taken_alike_on_both_controllers(
     """
     from trixd.common.constants import ROLE_NONE, TOKEN_KIND_NODE
     from trixd.core.security import gate, tokens
+    from trixd.plugins.prometheus import backend as prometheus
 
     backend, _ = _hw_backend(tmp_path, monkeypatch)
     _hw_file(tmp_path, "node001.cluster", "compute")
     asked = _counting_luna(monkeypatch)
+    said = []
+    monkeypatch.setattr(prometheus.LOGGER, "info",
+                        lambda message, *args: said.append(message % args))
 
     _hand_over(backend.import_hw_rules, {"node": "node001"}, {}, _as_node("node001"))
     assert asked == ["node001"], f"a node's import under its own name cost Luna {asked}"
@@ -5110,14 +5114,13 @@ def test_a_token_on_its_node_s_hostname_is_taken_alike_on_both_controllers(
                         ROLE_NONE, TOKEN_KIND_NODE, "PATCH",
                         "prometheus/hw-rules/node001.cluster", {"node": "node001.cluster"})
     for body, sent_by in (({"disabled": True}, caller), ({"nhc": False}, None)):
-        caplog.clear()
-        with caplog.at_level(logging.INFO):
-            answer = _hand_over(backend.import_hw_rules, {"node": "node001.cluster"}, body,
-                                sent_by)
+        del said[:]
+        answer = _hand_over(backend.import_hw_rules, {"node": "node001.cluster"}, body, sent_by)
         assert answer == {"hostname": "node001.cluster", "rules": 2, "changed": True}, answer
         # What a token writes is said under the node it names, not under the path's spelling.
         named = "node001" if sent_by else "node001.cluster"
-        assert f"hardware rules written for {named} at" in caplog.text, caplog.text
+        assert any(line.startswith(f"hardware rules written for {named} at")
+                   for line in said), said
     assert sorted(_live_rule_files(tmp_path)) == ["trix.hw.node001.cluster.rules"]
 
 
